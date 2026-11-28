@@ -24,11 +24,24 @@ router.get(
   asyncHandler(async (_req, res) => {
     const list = await realBrotherPrinterDriver.refreshPrinters();
     const active = realBrotherPrinterDriver.detectedPrinterName;
+    const supplies = realBrotherPrinterDriver.getSupplyStatus();
     res.json({
       connected: !!active,
       printerName: active || "No physical printer detected (simulation active)",
       availablePrinters: list,
+      paperEmpty: supplies.paperEmpty,
+      lowInk: supplies.lowInk,
     });
+  })
+);
+
+// Endpoint to update/reset printer paper & ink supply status
+router.post(
+  "/printer/supplies",
+  asyncHandler(async (req, res) => {
+    const { paperEmpty, lowInk } = req.body as { paperEmpty?: boolean; lowInk?: boolean };
+    const updated = realBrotherPrinterDriver.setSupplyStatus({ paperEmpty, lowInk });
+    res.json({ success: true, ...updated });
   })
 );
 
@@ -137,8 +150,18 @@ router.get(
       : printerDriver;
 
     const jobState = activeDriver.getState(sessionId);
+    const supplies = realBrotherPrinterDriver.getSupplyStatus();
 
     if (jobState) {
+      if (jobState.state === "PAPER_EMPTY") {
+        realBrotherPrinterDriver.setSupplyStatus({ paperEmpty: true });
+      } else if (jobState.state === "OUT_OF_INK") {
+        realBrotherPrinterDriver.setSupplyStatus({ lowInk: true });
+      } else if (supplies.paperEmpty && (jobState.state === "RECEIVING" || jobState.state === "PRINTING")) {
+        jobState.state = "PAPER_EMPTY";
+        jobState.error = "There is no paper in the printing machine. Insert new printing pages.";
+      }
+
       const stage = jobState.state === "COMPLETED" ? "COMPLETED" : session.stage;
       sessionManager.update(sessionId, { printJob: jobState, stage });
     }
@@ -146,6 +169,8 @@ router.get(
     res.json({
       stage: session.stage,
       printJob: jobState ?? session.printJob,
+      paperEmpty: supplies.paperEmpty,
+      lowInk: supplies.lowInk,
     });
   })
 );

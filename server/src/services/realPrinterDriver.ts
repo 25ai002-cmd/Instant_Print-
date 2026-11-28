@@ -12,10 +12,19 @@ try {
   pdfToPrinter = null;
 }
 
+export interface PrinterSupplyStatus {
+  paperEmpty: boolean;
+  lowInk: boolean;
+}
+
 export class UniversalPrinterDriver implements PrinterDriver {
   private jobs = new Map<string, { info: PrintJobInfo; timer?: NodeJS.Timeout }>();
   public detectedPrinterName: string | null = null;
   public availablePrinters: string[] = [];
+  private hardwarePaperEmpty = false;
+  private hardwareLowInk = false;
+  private manualPaperEmpty = false;
+  private manualLowInk = false;
 
   constructor() {
     this.refreshPrinters();
@@ -23,13 +32,36 @@ export class UniversalPrinterDriver implements PrinterDriver {
     setInterval(() => this.refreshPrinters(), 3000).unref();
   }
 
+  public getSupplyStatus(): PrinterSupplyStatus {
+    return {
+      paperEmpty: this.hardwarePaperEmpty || this.manualPaperEmpty,
+      lowInk: this.hardwareLowInk || this.manualLowInk,
+    };
+  }
+
+  public setSupplyStatus(status: Partial<PrinterSupplyStatus>): PrinterSupplyStatus {
+    if (typeof status.paperEmpty === "boolean") {
+      this.manualPaperEmpty = status.paperEmpty;
+      if (!status.paperEmpty) {
+        this.hardwarePaperEmpty = false;
+      }
+    }
+    if (typeof status.lowInk === "boolean") {
+      this.manualLowInk = status.lowInk;
+      if (!status.lowInk) {
+        this.hardwareLowInk = false;
+      }
+    }
+    return this.getSupplyStatus();
+  }
+
   /** Scans local system OS for all installed physical printers (Windows PowerShell / Linux lpstat). */
   public refreshPrinters(): Promise<string[]> {
     return new Promise((resolve) => {
       const isWin = process.platform === "win32";
       const cmd = isWin
-        ? 'powershell -Command "Get-Printer | Select-Object -ExpandProperty Name"'
-        : "lpstat -p | awk '{print $2}'";
+        ? 'powershell -NoProfile -Command "$gp = @(Get-Printer | Select-Object Name, @{N=\'Status\';E={$_.PrinterStatus.ToString()}}); $wmi = @(Get-CimInstance Win32_Printer | Select-Object Name, DetectedErrorState, ExtendedDetectedErrorState); @{ gp = $gp; wmi = $wmi } | ConvertTo-Json -Compress"'
+        : "lpstat -p -l";
 
       exec(cmd, (err, stdout) => {
         if (err || !stdout) {
@@ -37,25 +69,116 @@ export class UniversalPrinterDriver implements PrinterDriver {
           return;
         }
 
-        const list = stdout
-          .split(/\r?\n/)
-          .map((p) => p.trim())
-          .filter((p) => p.length > 0 && !p.includes("PDF") && !p.includes("OneNote") && !p.includes("Fax") && !p.includes("XPS"));
+        if (isWin) {
+          try {
+            const parsed = JSON.parse(stdout.trim());
+            const gpList: Array<{ Name?: string; Status?: string }> = Array.isArray(parsed?.gp)
+              ? parsed.gp
+              : parsed?.gp
+              ? [parsed.gp]
+              : [];
+            const wmiList: Array<{ Name?: string; DetectedErrorState?: number; ExtendedDetectedErrorState?: number }> =
+              Array.isArray(parsed?.wmi) ? parsed.wmi : parsed?.wmi ? [parsed.wmi] : [];
 
-        this.availablePrinters = list.length > 0 ? list : stdout.split(/\r?\n/).map((p) => p.trim()).filter(Boolean);
+            const rawNames = gpList.map((p) => (p.Name || "").trim()).filter(Boolean);
+            const filtered = rawNames.filter(
+              (p) => !p.includes("PDF") && !p.includes("OneNote") && !p.includes("Fax") && !p.includes("XPS")
+            );
+            this.availablePrinters = filtered.length > 0 ? filtered : rawNames;
 
-        // Instant USB Auto-Plug-and-Play binding:
+            // Instant USB Auto-Plug-and-Play binding:
+            if (!this.detectedPrinterName || !this.availablePrinters.includes(this.detectedPrinterName)) {
+              if (this.availablePrinters.length > 0) {
+                const preferred =
+                  this.availablePrinters.find((p) => /brother|hp|canon|epson|xerox|samsung|ricoh|kyocera/i.test(p)) ||
+                  this.availablePrinters[0];
+
+                if (this.detectedPrinterName !== preferred) {
+                  this.detectedPrinterName = preferred;
+                  console.log(`[UniversalPrinterDriver] 🖨️ USB/Wi-Fi Physical Printer Connected: "${preferred}"`);
+                }
+              }
+            }
+
+            // Inspect active printer hardware paper & ink status
+            if (this.detectedPrinterName) {
+              const activeGp = gpList.find((p) => p.Name?.trim() === this.detectedPrinterName);
+              const activeWmi = wmiList.find((p) => p.Name?.trim() === this.detectedPrinterName);
+              const statusStr = (activeGp?.Status || "").toLowerCase();
+              const errCode = activeWmi?.DetectedErrorState ?? 0;
+              const extErrCode = activeWmi?.ExtendedDetectedErrorState ?? 0;
+
+              this.hardwarePaperEmpty =
+                statusStr.includes("paperout") ||
+                statusStr.includes("nopaper") ||
+                errCode === 4 ||
+                extErrCode === 4;
+
+              this.hardwareLowInk =
+                statusStr.includes("tonerlow") ||
+                statusStr.includes("notoner") ||
+                errCode === 5 ||
+                errCode === 6 ||
+                extErrCode === 5 ||
+                extErrCode === 6;
+            }
+          } catch {
+            // Fallback if JSON parse fails
+          }
+          resolve(this.availablePrinters);
+          return;
+        }
+
+        // Linux / macOS lpstat -p -l parsing
+        const lines = stdout.split(/\r?\n/);
+        const printerNames: string[] = [];
+        let inActiveSection = false;
+        let linuxPaperEmpty = false;
+        let linuxLowInk = false;
+
+        for (const line of lines) {
+          const match = line.match(/^printer\s+(\S+)\s+/);
+          if (match) {
+            const name = match[1].trim();
+            printerNames.push(name);
+            inActiveSection = name === this.detectedPrinterName;
+          } else if (inActiveSection) {
+            const lower = line.toLowerCase();
+            if (lower.includes("media-empty") || lower.includes("media-needed") || lower.includes("out of paper")) {
+              linuxPaperEmpty = true;
+            }
+            if (
+              lower.includes("toner-low") ||
+              lower.includes("toner-empty") ||
+              lower.includes("marker-supply-low") ||
+              lower.includes("marker-supply-empty")
+            ) {
+              linuxLowInk = true;
+            }
+          }
+        }
+
+        const filtered = printerNames.filter(
+          (p) => p.length > 0 && !p.includes("PDF") && !p.includes("OneNote") && !p.includes("Fax") && !p.includes("XPS")
+        );
+        this.availablePrinters = filtered.length > 0 ? filtered : printerNames;
+
         if (!this.detectedPrinterName || !this.availablePrinters.includes(this.detectedPrinterName)) {
           if (this.availablePrinters.length > 0) {
             const preferred =
               this.availablePrinters.find((p) => /brother|hp|canon|epson|xerox|samsung|ricoh|kyocera/i.test(p)) ||
               this.availablePrinters[0];
-            
+
             if (this.detectedPrinterName !== preferred) {
               this.detectedPrinterName = preferred;
               console.log(`[UniversalPrinterDriver] 🖨️ USB/Wi-Fi Physical Printer Connected: "${preferred}"`);
             }
           }
+        }
+
+        if (this.detectedPrinterName) {
+          this.hardwarePaperEmpty = linuxPaperEmpty;
+          this.hardwareLowInk = linuxLowInk;
         }
 
         resolve(this.availablePrinters);

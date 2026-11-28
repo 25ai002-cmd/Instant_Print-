@@ -117,12 +117,28 @@ export async function startPrint(sessionId: string): Promise<KioskSession> {
 
 export async function getPrintStatus(sessionId: string) {
   const { data } = await client.get(`/print-status`, { params: { sessionId } });
-  return data as { stage: string; printJob: KioskSession["printJob"] };
+  return data as {
+    stage: string;
+    printJob: KioskSession["printJob"];
+    paperEmpty?: boolean;
+    lowInk?: boolean;
+  };
 }
 
 export async function getPrinterInfo() {
   const { data } = await client.get("/printer-info");
-  return data as { connected: boolean; printerName: string; availablePrinters: string[] };
+  return data as {
+    connected: boolean;
+    printerName: string;
+    availablePrinters: string[];
+    paperEmpty?: boolean;
+    lowInk?: boolean;
+  };
+}
+
+export async function updatePrinterSupplies(supplies: { paperEmpty?: boolean; lowInk?: boolean }) {
+  const { data } = await client.post("/printer/supplies", supplies);
+  return data as { success: boolean; paperEmpty: boolean; lowInk: boolean };
 }
 
 export async function selectPrinter(printerName: string) {
