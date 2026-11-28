@@ -4,13 +4,27 @@ export function errorHandler(err: any, _req: Request, res: Response, _next: Next
   // eslint-disable-next-line no-console
   console.error("[error]", err?.message ?? err);
 
-  const statusCode = err?.statusCode ?? 500;
-  const message = err?.message ?? "Something went wrong. Please try again.";
+  // Malformed JSON payload from client
+  if (err?.type === "entity.parse.failed" || (err instanceof SyntaxError && "body" in err)) {
+    res.status(400).json({
+      error: {
+        message: "Invalid request payload.",
+        code: "INVALID_JSON",
+      },
+    });
+    return;
+  }
+
+  const statusCode = typeof err?.statusCode === "number" ? err.statusCode : 500;
+  const message =
+    statusCode >= 500
+      ? "Something went wrong. Please try again."
+      : err?.message ?? "Request failed. Please try again.";
 
   res.status(statusCode).json({
     error: {
       message,
-      code: err?.code ?? "INTERNAL_ERROR",
+      code: err?.code ?? (statusCode >= 500 ? "INTERNAL_ERROR" : "BAD_REQUEST"),
     },
   });
 }

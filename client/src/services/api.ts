@@ -52,6 +52,11 @@ export async function uploadFile(
   const attemptUpload = async () => {
     const form = new FormData();
     form.append("sessionId", sessionId);
+    const clientToken =
+      typeof window !== "undefined" ? sessionStorage.getItem("printatm_client_token") : null;
+    if (clientToken) {
+      form.append("clientToken", clientToken);
+    }
     form.append("file", file);
 
     const { data } = await client.post<KioskSession>("/upload", form, {

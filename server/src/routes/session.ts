@@ -63,38 +63,31 @@ router.get(
   })
 );
 
-/** Phone calls this when it first opens the upload link, locking the kiosk to 1 connected phone. */
+/**
+ * Phone calls this when it opens the upload link.
+ * Multiple phones may scan the QR code before any document is uploaded;
+ * the first device to upload a document wins priority and locks the session.
+ */
 router.post(
   "/session/:id/attach",
   asyncHandler(async (req, res) => {
-    const { clientToken } = req.body as { clientToken?: string };
+    const { clientToken } = (req.body || {}) as { clientToken?: string };
     const session = sessionManager.requireSession(req.params.id);
 
-    // If session does not have an attached token yet, lock to this clientToken
-    if (!session.attachedClientToken) {
-      const updated = sessionManager.update(session.id, {
-        stage: "AWAITING_UPLOAD",
-        attachedClientToken: clientToken || "phone_client",
-      });
-      res.json(updated);
-      return;
-    }
+    const hasUploadedDoc =
+      Boolean(session.file) || (session.stage !== "CREATED" && session.stage !== "AWAITING_UPLOAD");
 
-    // Single-user lock check: reject if another device tries to attach with a different token
-    if (clientToken && session.attachedClientToken && session.attachedClientToken !== clientToken) {
-      // Auto-unlock if previous user abandoned session for > 3 minutes
-      const idleTimeMs = Date.now() - session.updatedAt;
-      if (idleTimeMs > 3 * 60 * 1000) {
-        const updated = sessionManager.update(session.id, {
-          stage: "AWAITING_UPLOAD",
-          attachedClientToken: clientToken,
-        });
-        res.json(updated);
-        return;
-      }
-
+    if (
+      hasUploadedDoc &&
+      session.attachedClientToken &&
+      clientToken &&
+      session.attachedClientToken !== clientToken
+    ) {
       res.status(409).json({
-        error: "Kiosk Busy: Another phone is currently connected to this PrintATM machine.",
+        error: {
+          message: "System is right now connected to another device.",
+          code: "KIOSK_CONNECTED_TO_OTHER_DEVICE",
+        },
         stage: "BUSY",
       });
       return;
@@ -102,7 +95,9 @@ router.post(
 
     const updated = sessionManager.update(session.id, {
       stage: session.stage === "CREATED" ? "AWAITING_UPLOAD" : session.stage,
-      attachedClientToken: clientToken || session.attachedClientToken,
+      attachedClientToken: hasUploadedDoc
+        ? session.attachedClientToken
+        : clientToken || session.attachedClientToken,
     });
 
     res.json(updated);

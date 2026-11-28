@@ -95,6 +95,7 @@ export interface KioskSession {
   payment?: PaymentInfo;
   printJob?: PrintJobInfo;
   spooledToPhysical?: boolean;
+  attachedClientToken?: string;
   errorMessage?: string;
 }
 

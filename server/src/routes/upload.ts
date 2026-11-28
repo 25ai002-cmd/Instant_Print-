@@ -7,6 +7,7 @@ import { generateAccessCode, saveDocumentRecord } from "../services/database";
 import { asyncHandler } from "../middleware/errorHandler";
 
 const router = Router();
+const inFlightUploads = new Set<string>();
 
 router.post(
   "/upload",
@@ -32,8 +33,13 @@ router.post(
     });
   },
   asyncHandler(async (req, res) => {
-    const sessionId = req.body.sessionId as string;
+    const sessionId = req.body?.sessionId as string;
+    const clientToken = req.body?.clientToken as string | undefined;
+
     if (!sessionId) {
+      if (req.file && fs.existsSync(req.file.path)) {
+        fs.unlink(req.file.path, () => undefined);
+      }
       const err = new Error("sessionId is required");
       (err as any).statusCode = 400;
       throw err;
@@ -46,6 +52,26 @@ router.post(
       throw err;
     }
 
+    // First-upload priority lock: if another device is currently uploading or already uploaded, reject with 409
+    const alreadyLockedToOther =
+      (Boolean(session.file) || (session.stage !== "CREATED" && session.stage !== "AWAITING_UPLOAD")) &&
+      Boolean(session.attachedClientToken) &&
+      session.attachedClientToken !== clientToken;
+
+    if (inFlightUploads.has(sessionId) || alreadyLockedToOther) {
+      if (fs.existsSync(req.file.path)) {
+        fs.unlink(req.file.path, () => undefined);
+      }
+      res.status(409).json({
+        error: {
+          message: "System is right now connected to another device.",
+          code: "KIOSK_CONNECTED_TO_OTHER_DEVICE",
+        },
+      });
+      return;
+    }
+
+    inFlightUploads.add(sessionId);
     try {
       const meta = await analyzeFile({
         path: req.file.path,
@@ -61,6 +87,7 @@ router.post(
         file: metaWithCode,
         accessCode,
         stage: "FILE_UPLOADED",
+        attachedClientToken: clientToken || session.attachedClientToken || "phone_client",
       });
 
       // Explicitly persist to database
@@ -77,6 +104,8 @@ router.post(
         return;
       }
       throw err;
+    } finally {
+      inFlightUploads.delete(sessionId);
     }
   })
 );

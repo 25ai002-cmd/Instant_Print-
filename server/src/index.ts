@@ -16,7 +16,7 @@ const app = express();
 const PORT = process.env.PORT ?? 4000;
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: "2mb" }));
 
 app.get("/health", (_req, res) => res.json({ status: "ok", service: "printatm-server" }));
 
@@ -42,6 +42,15 @@ app.get("*", (req, res, next) => {
 
 app.use(notFoundHandler);
 app.use(errorHandler);
+
+// Global crash guards so unexpected async/library errors never bring down the kiosk server
+process.on("uncaughtException", (err) => {
+  console.error("[PrintATM] Uncaught exception (prevented crash):", err);
+});
+
+process.on("unhandledRejection", (reason) => {
+  console.error("[PrintATM] Unhandled rejection (prevented crash):", reason);
+});
 
 // Boot sequence: initialize SQLite database before opening port
 initDatabase()

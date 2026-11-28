@@ -4,7 +4,7 @@ import { motion } from "framer-motion";
 import { UploadCloud, FileText, Camera, AlertCircle, Loader2, Smartphone, QrCode } from "lucide-react";
 import { Logo } from "../components/Logo";
 import { BigButton } from "../components/BigButton";
-import { attachSession, apiErrorMessage, uploadFile } from "../services/api";
+import { attachSession, apiErrorMessage, getSession, uploadFile } from "../services/api";
 
 const ACCEPTED = ".pdf,.docx,.pptx,.doc,.ppt,.xls,.xlsx,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.txt,.rtf,.csv";
 
@@ -37,6 +37,27 @@ export function MobileUpload() {
         setIsExpired(true);
       }
     });
+
+    // Poll session state so if another device uploads first while we're on this page,
+    // we immediately show "System is right now connected to other device".
+    const poll = setInterval(async () => {
+      try {
+        const s = await getSession(sessionId);
+        const docUploadedByOther =
+          (Boolean(s.file) || (s.stage !== "CREATED" && s.stage !== "AWAITING_UPLOAD")) &&
+          Boolean(s.attachedClientToken) &&
+          s.attachedClientToken !== clientToken;
+        if (docUploadedByOther) {
+          setIsBusy(true);
+        }
+      } catch (err: any) {
+        if ((err?.response?.status || err?.status) === 404) {
+          setIsExpired(true);
+        }
+      }
+    }, 2000);
+
+    return () => clearInterval(poll);
   }, [sessionId]);
 
   const doUpload = useCallback(
@@ -51,7 +72,9 @@ export function MobileUpload() {
         navigate(`/options/${sessionId}`);
       } catch (err: any) {
         const status = err?.response?.status || err?.status;
-        if (status === 404) {
+        if (status === 409) {
+          setIsBusy(true);
+        } else if (status === 404) {
           setIsExpired(true);
         } else {
           setError(apiErrorMessage(err, "We couldn't read that file. Please try another."));
@@ -121,15 +144,15 @@ export function MobileUpload() {
         </div>
 
         <h1 className="font-display text-2xl font-extrabold text-ink tracking-tight">
-          Kiosk Currently Busy
+          System Connected to Other Device
         </h1>
 
         <p className="mt-2 text-sm text-muted max-w-xs mx-auto leading-relaxed">
-          Another customer is currently using this PrintATM kiosk. For security, only one phone can connect at a time.
+          System is right now connected to other device. The first device that uploads a document is given priority.
         </p>
 
         <div className="mt-8 p-4 rounded-control bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700">
-          ⏳ Please wait for the current customer to finish, or scan the new QR code when available.
+          ⏳ Please wait for the current device to finish, then scan the new QR code on the kiosk screen.
         </div>
       </div>
     );
