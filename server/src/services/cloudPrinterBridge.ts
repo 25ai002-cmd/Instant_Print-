@@ -97,7 +97,7 @@ function pollAndPrintRemoteJobs(remoteCloudUrl: string) {
                 pagesPerSheet: job.pagesPerSheet,
               });
               processedJobs.add(job.sessionId);
-              markSpooledRemote(remoteCloudUrl, job.sessionId);
+              syncJobStatusToCloud(remoteCloudUrl, job.sessionId);
             } catch (jobErr: any) {
               console.error(`[CloudPrinterBridge] Job ${job.sessionId} error (will retry):`, jobErr?.message || jobErr);
             } finally {
@@ -155,11 +155,43 @@ function downloadFile(fileUrl: string, destPath: string, redirectsLeft = 3): Pro
   });
 }
 
-function markSpooledRemote(remoteCloudUrl: string, sessionId: string) {
+const activeSyncTimers = new Map<string, NodeJS.Timeout>();
+
+function syncJobStatusToCloud(remoteCloudUrl: string, sessionId: string) {
+  if (activeSyncTimers.has(sessionId)) return;
+
+  const sendUpdate = () => {
+    const jobState = realBrotherPrinterDriver.getState(sessionId);
+    const supplies = realBrotherPrinterDriver.getSupplyStatus();
+    if (!jobState) return;
+
+    markSpooledRemote(remoteCloudUrl, sessionId, jobState, supplies.paperEmpty, supplies.lowInk);
+
+    if (jobState.state === "COMPLETED" || jobState.state === "ERROR" || jobState.state === "OFFLINE") {
+      const t = activeSyncTimers.get(sessionId);
+      if (t) clearInterval(t);
+      activeSyncTimers.delete(sessionId);
+    }
+  };
+
+  // Send immediate initial status, then sync every 1.2s until physical print completes
+  sendUpdate();
+  const timer = setInterval(sendUpdate, 1200);
+  timer.unref();
+  activeSyncTimers.set(sessionId, timer);
+}
+
+function markSpooledRemote(
+  remoteCloudUrl: string,
+  sessionId: string,
+  printJob?: any,
+  paperEmpty?: boolean,
+  lowInk?: boolean
+) {
   try {
     const u = new URL(`${remoteCloudUrl}/api/mark-spooled`);
     const client = u.protocol === "https:" ? https : http;
-    const data = JSON.stringify({ sessionId });
+    const data = JSON.stringify({ sessionId, printJob, paperEmpty, lowInk });
     const req = client.request(u, {
       method: "POST",
       headers: {
@@ -167,6 +199,7 @@ function markSpooledRemote(remoteCloudUrl: string, sessionId: string) {
         "Content-Length": Buffer.byteLength(data),
       },
     });
+    req.on("error", () => undefined);
     req.write(data);
     req.end();
   } catch {

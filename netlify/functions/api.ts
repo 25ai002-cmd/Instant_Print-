@@ -20,7 +20,7 @@ type ColorMode = "BW" | "COLOR";
 type Sides = "SINGLE" | "DOUBLE";
 type PageRangeMode = "ALL" | "CUSTOM";
 type PaymentStatus = "PENDING" | "PAID" | "FAILED" | "TIMED_OUT";
-type PrinterState = "IDLE" | "RECEIVING" | "PRINTING" | "COMPLETED" | "ERROR";
+type PrinterState = "IDLE" | "RECEIVING" | "PRINTING" | "PAPER_EMPTY" | "OUT_OF_INK" | "OFFLINE" | "COMPLETED" | "ERROR";
 
 interface FileMeta {
   originalName: string;
@@ -74,6 +74,7 @@ interface PrintJobInfo {
   progressPercent: number;
   estimatedSecondsRemaining: number;
   startedAt?: number;
+  error?: string;
   errorMessage?: string;
 }
 
@@ -620,6 +621,7 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       };
       const updated = await saveSession({
         ...session,
+        spooledToPhysical: false,
         stage: "PRINTING",
         printJob,
       });
@@ -633,16 +635,33 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       const session = await getSession(sessionId);
       if (!session) return errorResponse("Session not found or has expired", 404);
 
-      if (session.spooledToPhysical || session.stage === "COMPLETED") {
+      if (session.stage === "COMPLETED") {
         const completedJob: PrintJobInfo = {
           state: "COMPLETED",
           progressPercent: 100,
           estimatedSecondsRemaining: 0,
         };
-        return jsonResponse({ stage: "COMPLETED", printJob: completedJob });
+        return jsonResponse({ stage: "COMPLETED", printJob: completedJob, paperEmpty: false, lowInk: false });
+      }
+
+      if (session.printJob && ["PAPER_EMPTY", "OUT_OF_INK", "OFFLINE", "ERROR"].includes(session.printJob.state)) {
+        return jsonResponse({
+          stage: session.stage,
+          printJob: session.printJob,
+          paperEmpty: session.printJob.state === "PAPER_EMPTY",
+          lowInk: session.printJob.state === "OUT_OF_INK",
+        });
       }
 
       if (session.stage === "PRINTING" && session.printJob) {
+        if (session.spooledToPhysical && session.printJob.progressPercent !== undefined) {
+          return jsonResponse({
+            stage: "PRINTING",
+            printJob: session.printJob,
+            paperEmpty: false,
+            lowInk: false,
+          });
+        }
         const startedAt = session.printJob.startedAt || session.updatedAt;
         const elapsed = (Date.now() - startedAt) / 1000;
         const totalEst = Math.max(10, session.printJob.estimatedSecondsRemaining || 12);
@@ -655,10 +674,12 @@ export default async (req: Request, _context: Context): Promise<Response> => {
             progressPercent: progress,
             estimatedSecondsRemaining: remaining,
           },
+          paperEmpty: false,
+          lowInk: false,
         });
       }
 
-      return jsonResponse({ stage: session.stage, printJob: session.printJob });
+      return jsonResponse({ stage: session.stage, printJob: session.printJob, paperEmpty: false, lowInk: false });
     }
 
     // GET /pending-print-jobs (Polled by laptop's local printer bridge on any Wi-Fi)
@@ -694,21 +715,36 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       return jsonResponse(pendingJobs);
     }
 
-    // POST /mark-spooled (Called by laptop's local printer bridge after spooling)
+    // POST /mark-spooled (Called by laptop's local printer bridge to sync physical print progress/completion)
     if (req.method === "POST" && route === "/mark-spooled") {
-      const { sessionId } = (await req.json()) as { sessionId?: string };
+      const { sessionId, printJob, paperEmpty } = (await req.json()) as {
+        sessionId?: string;
+        printJob?: PrintJobInfo;
+        paperEmpty?: boolean;
+      };
       if (sessionId) {
         const session = await getSession(sessionId);
         if (session) {
+          const isCompleted = printJob?.state === "COMPLETED" && !paperEmpty;
+          const nextPrintJob: PrintJobInfo = printJob
+            ? paperEmpty && printJob.state !== "COMPLETED"
+              ? {
+                  ...printJob,
+                  state: "PAPER_EMPTY",
+                  error: "There is no paper in the printing machine. Please insert new printing pages.",
+                }
+              : printJob
+            : session.printJob || {
+                state: "PRINTING",
+                progressPercent: 40,
+                estimatedSecondsRemaining: 8,
+              };
+
           await saveSession({
             ...session,
             spooledToPhysical: true,
-            stage: "COMPLETED",
-            printJob: {
-              state: "COMPLETED",
-              progressPercent: 100,
-              estimatedSecondsRemaining: 0,
-            },
+            stage: isCompleted ? "COMPLETED" : "PRINTING",
+            printJob: nextPrintJob,
           });
         }
       }

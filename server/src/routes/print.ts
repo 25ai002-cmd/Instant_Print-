@@ -124,7 +124,7 @@ router.post(
       ? realBrotherPrinterDriver
       : printerDriver;
 
-    activeDriver.startJob(session.id, totalPhysicalPages, filePath, session.options);
+    await activeDriver.startJob(session.id, totalPhysicalPages, filePath, session.options);
 
     const updated = sessionManager.update(session.id, {
       stage: "PRINTING",
@@ -151,23 +151,24 @@ router.get(
 
     const jobState = activeDriver.getState(sessionId);
     const supplies = realBrotherPrinterDriver.getSupplyStatus();
+    let effectiveStage = session.stage;
 
     if (jobState) {
       if (jobState.state === "PAPER_EMPTY") {
         realBrotherPrinterDriver.setSupplyStatus({ paperEmpty: true });
       } else if (jobState.state === "OUT_OF_INK") {
         realBrotherPrinterDriver.setSupplyStatus({ lowInk: true });
-      } else if (supplies.paperEmpty && (jobState.state === "RECEIVING" || jobState.state === "PRINTING")) {
+      } else if (supplies.paperEmpty && jobState.state !== "COMPLETED") {
         jobState.state = "PAPER_EMPTY";
         jobState.error = "There is no paper in the printing machine. Insert new printing pages.";
       }
 
-      const stage = jobState.state === "COMPLETED" ? "COMPLETED" : session.stage;
-      sessionManager.update(sessionId, { printJob: jobState, stage });
+      effectiveStage = jobState.state === "COMPLETED" && !supplies.paperEmpty ? "COMPLETED" : session.stage;
+      sessionManager.update(sessionId, { printJob: jobState, stage: effectiveStage });
     }
 
     res.json({
-      stage: session.stage,
+      stage: effectiveStage,
       printJob: jobState ?? session.printJob,
       paperEmpty: supplies.paperEmpty,
       lowInk: supplies.lowInk,
