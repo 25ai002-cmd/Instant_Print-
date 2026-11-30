@@ -1,5 +1,5 @@
 import axios from "axios";
-import { DbDocumentRecord, KioskSession, PriceBreakdown, PrintOptions } from "../types";
+import { DbDocumentRecord, KioskSession, PriceBreakdown, PrintOptions, PrintoutsAnalyticsResponse } from "../types";
 
 export const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL ||
@@ -163,6 +163,14 @@ export async function getDbDocumentByCode(accessCode: string): Promise<DbDocumen
 
 export async function loadSessionFromCode(accessCode: string, kioskSessionId?: string): Promise<KioskSession> {
   const { data } = await client.post<KioskSession>("/db/load-session", { accessCode, kioskSessionId });
+  return data;
+}
+
+export async function getPrintoutsAnalytics(): Promise<PrintoutsAnalyticsResponse> {
+  const tzOffsetMinutes = typeof window !== "undefined" ? new Date().getTimezoneOffset() : -330;
+  const { data } = await client.get<PrintoutsAnalyticsResponse>("/printouts", {
+    params: { tzOffsetMinutes },
+  });
   return data;
 }
 

@@ -120,3 +120,55 @@ export interface DbDocumentRecord {
   created_at: number;
   updated_at: number;
 }
+
+export interface PrintoutRecord {
+  id: string;
+  sessionId: string;
+  fileName: string;
+  accessCode?: string;
+  colorMode: ColorMode;
+  paperSize: PaperSize;
+  sides: SidesMode;
+  copies: number;
+  bwPages: number;
+  colorPages: number;
+  totalPages: number;
+  amount: number;
+  currency: "INR";
+  orderId?: string;
+  paymentStatus: string;
+  printStatus: string;
+  createdAt: number;
+  completedAt?: number;
+}
+
+export interface PrintoutBucketSummary {
+  count: number;
+  pages: number;
+  revenue: number;
+}
+
+export interface PrintoutBreakdownRow {
+  key: string;
+  label: string;
+  count: number;
+  pages: number;
+  revenue: number;
+}
+
+export interface PrintoutsAnalyticsResponse {
+  summary: {
+    today: PrintoutBucketSummary;
+    week: PrintoutBucketSummary;
+    month: PrintoutBucketSummary;
+    year: PrintoutBucketSummary;
+    allTime: PrintoutBucketSummary & { startedAt: number | null };
+  };
+  breakdowns: {
+    daily: PrintoutBreakdownRow[];
+    weekly: PrintoutBreakdownRow[];
+    monthly: PrintoutBreakdownRow[];
+    yearly: PrintoutBreakdownRow[];
+  };
+  records: PrintoutRecord[];
+}

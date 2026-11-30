@@ -101,9 +101,199 @@ const MAX_UPLOAD_BYTES = 4.5 * 1024 * 1024; // Netlify Function body limit safe 
 const SESSIONS_STORE = "printatm-sessions";
 const FILES_STORE = "printatm-files";
 const CODES_STORE = "printatm-codes";
+const PRINTOUTS_STORE = "printatm-printouts";
+
+interface PrintoutRecord {
+  id: string;
+  sessionId: string;
+  fileName: string;
+  accessCode?: string;
+  colorMode: ColorMode;
+  paperSize: PaperSize;
+  sides: Sides;
+  copies: number;
+  bwPages: number;
+  colorPages: number;
+  totalPages: number;
+  amount: number;
+  currency: "INR";
+  orderId?: string;
+  paymentStatus: string;
+  printStatus: string;
+  createdAt: number;
+  completedAt?: number;
+}
 
 function blobStore(name: string) {
   return getStore({ name, consistency: "strong" });
+}
+
+async function recordPrintout(session: KioskSession, completed = false): Promise<void> {
+  if (!session.price || !session.payment || session.payment.status !== "PAID") return;
+  const store = blobStore(PRINTOUTS_STORE);
+  const existing = (await store.get(session.id, { type: "json" })) as PrintoutRecord | null;
+  const now = Date.now();
+  const bwPages = session.price.bwPages || 0;
+  const colorPages = session.price.colorPages || 0;
+  const totalPages = Math.max(1, bwPages + colorPages);
+
+  const record: PrintoutRecord = {
+    id: session.id,
+    sessionId: session.id,
+    fileName: session.file?.originalName || existing?.fileName || "Document",
+    accessCode: session.accessCode || session.file?.accessCode || existing?.accessCode,
+    colorMode: session.options?.colorMode || existing?.colorMode || "BW",
+    paperSize: session.options?.paperSize || session.file?.detectedPaperSize || existing?.paperSize || "A4",
+    sides: session.options?.sides || existing?.sides || "SINGLE",
+    copies: session.options?.copies || session.price.copies || existing?.copies || 1,
+    bwPages,
+    colorPages,
+    totalPages,
+    amount: session.price.total,
+    currency: session.price.currency || "INR",
+    orderId: session.payment.orderId || existing?.orderId,
+    paymentStatus: session.payment.status,
+    printStatus: completed || session.stage === "COMPLETED" ? "COMPLETED" : existing?.printStatus === "COMPLETED" ? "COMPLETED" : "PRINTING",
+    createdAt: existing?.createdAt || session.printJob?.startedAt || session.createdAt || now,
+    completedAt: completed || session.stage === "COMPLETED" ? (existing?.completedAt || now) : existing?.completedAt,
+  };
+
+  await store.setJSON(session.id, record);
+}
+
+function toLocalParts(ts: number, tzOffsetMinutes: number) {
+  // tzOffsetMinutes follows JS Date.getTimezoneOffset() convention (e.g. -330 for IST +05:30)
+  const localMs = ts - tzOffsetMinutes * 60 * 1000;
+  const d = new Date(localMs);
+  const year = d.getUTCFullYear();
+  const month = d.getUTCMonth(); // 0-11
+  const day = d.getUTCDate();
+  const dow = d.getUTCDay(); // 0=Sun..6=Sat
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const dateKey = `${year}-${pad(month + 1)}-${pad(day)}`;
+  const monthKey = `${year}-${pad(month + 1)}`;
+  const yearKey = `${year}`;
+
+  // Monday-start week key
+  const diffToMon = dow === 0 ? -6 : 1 - dow;
+  const monDate = new Date(Date.UTC(year, month, day + diffToMon));
+  const weekKey = `${monDate.getUTCFullYear()}-${pad(monDate.getUTCMonth() + 1)}-${pad(monDate.getUTCDate())}`;
+
+  return { year, month, day, dateKey, monthKey, yearKey, weekKey };
+}
+
+function aggregatePrintouts(records: PrintoutRecord[], tzOffsetMinutes = -330) {
+  const sorted = [...records].sort((a, b) => b.createdAt - a.createdAt);
+  const nowParts = toLocalParts(Date.now(), tzOffsetMinutes);
+
+  const emptyBucket = () => ({ count: 0, pages: 0, revenue: 0 });
+  const today = emptyBucket();
+  const week = emptyBucket();
+  const month = emptyBucket();
+  const year = emptyBucket();
+  const allTime = { count: 0, pages: 0, revenue: 0, startedAt: null as number | null };
+
+  const dailyMap = new Map<string, { key: string; label: string; count: number; pages: number; revenue: number }>();
+  const weeklyMap = new Map<string, { key: string; label: string; count: number; pages: number; revenue: number }>();
+  const monthlyMap = new Map<string, { key: string; label: string; count: number; pages: number; revenue: number }>();
+  const yearlyMap = new Map<string, { key: string; label: string; count: number; pages: number; revenue: number }>();
+
+  const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+  for (const r of sorted) {
+    const p = toLocalParts(r.createdAt, tzOffsetMinutes);
+    const amount = Number(r.amount) || 0;
+    const pages = Number(r.totalPages) || 0;
+
+    allTime.count += 1;
+    allTime.pages += pages;
+    allTime.revenue += amount;
+    if (allTime.startedAt === null || r.createdAt < allTime.startedAt) {
+      allTime.startedAt = r.createdAt;
+    }
+
+    if (p.dateKey === nowParts.dateKey) {
+      today.count += 1;
+      today.pages += pages;
+      today.revenue += amount;
+    }
+    if (p.weekKey === nowParts.weekKey) {
+      week.count += 1;
+      week.pages += pages;
+      week.revenue += amount;
+    }
+    if (p.monthKey === nowParts.monthKey) {
+      month.count += 1;
+      month.pages += pages;
+      month.revenue += amount;
+    }
+    if (p.yearKey === nowParts.yearKey) {
+      year.count += 1;
+      year.pages += pages;
+      year.revenue += amount;
+    }
+
+    const dEntry = dailyMap.get(p.dateKey) || {
+      key: p.dateKey,
+      label: `${String(p.day).padStart(2, "0")} ${monthNames[p.month]} ${p.year}`,
+      count: 0,
+      pages: 0,
+      revenue: 0,
+    };
+    dEntry.count += 1;
+    dEntry.pages += pages;
+    dEntry.revenue += amount;
+    dailyMap.set(p.dateKey, dEntry);
+
+    const wEntry = weeklyMap.get(p.weekKey) || {
+      key: p.weekKey,
+      label: `Week of ${p.weekKey}`,
+      count: 0,
+      pages: 0,
+      revenue: 0,
+    };
+    wEntry.count += 1;
+    wEntry.pages += pages;
+    wEntry.revenue += amount;
+    weeklyMap.set(p.weekKey, wEntry);
+
+    const mEntry = monthlyMap.get(p.monthKey) || {
+      key: p.monthKey,
+      label: `${monthNames[p.month]} ${p.year}`,
+      count: 0,
+      pages: 0,
+      revenue: 0,
+    };
+    mEntry.count += 1;
+    mEntry.pages += pages;
+    mEntry.revenue += amount;
+    monthlyMap.set(p.monthKey, mEntry);
+
+    const yEntry = yearlyMap.get(p.yearKey) || {
+      key: p.yearKey,
+      label: p.yearKey,
+      count: 0,
+      pages: 0,
+      revenue: 0,
+    };
+    yEntry.count += 1;
+    yEntry.pages += pages;
+    yEntry.revenue += amount;
+    yearlyMap.set(p.yearKey, yEntry);
+  }
+
+  const sortDesc = <T extends { key: string }>(arr: T[]) => arr.sort((a, b) => b.key.localeCompare(a.key));
+
+  return {
+    summary: { today, week, month, year, allTime },
+    breakdowns: {
+      daily: sortDesc(Array.from(dailyMap.values())).slice(0, 60),
+      weekly: sortDesc(Array.from(weeklyMap.values())).slice(0, 26),
+      monthly: sortDesc(Array.from(monthlyMap.values())).slice(0, 24),
+      yearly: sortDesc(Array.from(yearlyMap.values())),
+    },
+    records: sorted,
+  };
 }
 
 const RATES = {
@@ -625,6 +815,7 @@ export default async (req: Request, _context: Context): Promise<Response> => {
         stage: "PRINTING",
         printJob,
       });
+      await recordPrintout(updated, false);
       return jsonResponse(updated);
     }
 
@@ -740,12 +931,13 @@ export default async (req: Request, _context: Context): Promise<Response> => {
                 estimatedSecondsRemaining: 8,
               };
 
-          await saveSession({
+          const updated = await saveSession({
             ...session,
             spooledToPhysical: true,
             stage: isCompleted ? "COMPLETED" : "PRINTING",
             printJob: nextPrintJob,
           });
+          await recordPrintout(updated, isCompleted);
         }
       }
       return jsonResponse({ success: true });
@@ -859,6 +1051,36 @@ export default async (req: Request, _context: Context): Promise<Response> => {
         }
       }
       return jsonResponse(sourceSession);
+    }
+
+    // GET /printouts — Persistent printout & revenue analytics (daily, weekly, monthly, yearly, all-time)
+    if (req.method === "GET" && route === "/printouts") {
+      const tzParam = url.searchParams.get("tzOffsetMinutes");
+      const tzOffsetMinutes = tzParam !== null && !Number.isNaN(Number(tzParam)) ? Number(tzParam) : -330;
+
+      const printoutsStore = blobStore(PRINTOUTS_STORE);
+      const { blobs: printoutBlobs } = await printoutsStore.list();
+      const recordMap = new Map<string, PrintoutRecord>();
+
+      for (const blob of printoutBlobs) {
+        const rec = (await printoutsStore.get(blob.key, { type: "json" })) as PrintoutRecord | null;
+        if (rec) recordMap.set(rec.sessionId || blob.key, rec);
+      }
+
+      // Also backfill any active paid/completed sessions not yet in PRINTOUTS_STORE
+      const sessionsStore = blobStore(SESSIONS_STORE);
+      const { blobs: sessionBlobs } = await sessionsStore.list();
+      for (const blob of sessionBlobs) {
+        if (recordMap.has(blob.key)) continue;
+        const s = await getSession(blob.key);
+        if (s && s.payment?.status === "PAID" && s.price && (s.stage === "PRINTING" || s.stage === "COMPLETED")) {
+          await recordPrintout(s, s.stage === "COMPLETED");
+          const rec = (await printoutsStore.get(s.id, { type: "json" })) as PrintoutRecord | null;
+          if (rec) recordMap.set(rec.sessionId, rec);
+        }
+      }
+
+      return jsonResponse(aggregatePrintouts(Array.from(recordMap.values()), tzOffsetMinutes));
     }
 
     return errorResponse(`Route not found: ${req.method} ${route}`, 404);

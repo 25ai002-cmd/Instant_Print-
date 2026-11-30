@@ -1,5 +1,10 @@
 import { Router } from "express";
-import { getDocumentByAccessCode, listPendingDocuments } from "../services/database";
+import {
+  aggregatePrintouts,
+  getDocumentByAccessCode,
+  listPendingDocuments,
+  listPrintoutRecords,
+} from "../services/database";
 import { sessionManager } from "../services/sessionManager";
 import { asyncHandler } from "../middleware/errorHandler";
 
@@ -74,6 +79,20 @@ router.post(
     }
 
     res.json(loadedSession);
+  })
+);
+
+/**
+ * Persistent printout & revenue analytics (daily, weekly, monthly, yearly, all-time).
+ */
+router.get(
+  "/printouts",
+  asyncHandler(async (req, res) => {
+    const tzParam = req.query.tzOffsetMinutes as string | undefined;
+    const tzOffsetMinutes =
+      tzParam !== undefined && tzParam !== "" && !Number.isNaN(Number(tzParam)) ? Number(tzParam) : -330;
+    const records = await listPrintoutRecords();
+    res.json(aggregatePrintouts(records, tzOffsetMinutes));
   })
 );
 

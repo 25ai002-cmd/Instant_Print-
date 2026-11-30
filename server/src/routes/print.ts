@@ -2,6 +2,7 @@ import { Router } from "express";
 import { sessionManager } from "../services/sessionManager";
 import { printerDriver } from "../services/printerSimulator";
 import { realBrotherPrinterDriver } from "../services/realPrinterDriver";
+import { upsertPrintoutRecord } from "../services/database";
 import { asyncHandler } from "../middleware/errorHandler";
 
 const router = Router();
@@ -131,6 +132,8 @@ router.post(
       printJob: activeDriver.getState(session.id),
     });
 
+    await upsertPrintoutRecord(updated, false);
+
     res.json(updated);
   })
 );
@@ -164,7 +167,10 @@ router.get(
       }
 
       effectiveStage = jobState.state === "COMPLETED" && !supplies.paperEmpty ? "COMPLETED" : session.stage;
-      sessionManager.update(sessionId, { printJob: jobState, stage: effectiveStage });
+      const updated = sessionManager.update(sessionId, { printJob: jobState, stage: effectiveStage });
+      if (effectiveStage === "COMPLETED") {
+        await upsertPrintoutRecord(updated, true);
+      }
     }
 
     res.json({
