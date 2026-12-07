@@ -190,7 +190,18 @@ export function PrintOptionsPage() {
       </div>
 
       {/* Live Mobile Document Preview Card */}
-      <DocumentPreview sessionId={sessionId!} file={file} colorMode={colorMode} sides={sides} selectedPagesCount={pagesCount} />
+      <DocumentPreview
+        sessionId={sessionId!}
+        file={file}
+        colorMode={colorMode}
+        sides={sides}
+        selectedPagesCount={pagesCount}
+        selectedPages={
+          pageRangeMode === "ALL"
+            ? Array.from({ length: file.pageCount }, (_, i) => i + 1)
+            : selectedPages
+        }
+      />
 
       {/* Page Selection & Range Customizer */}
       <OptionSection icon={<FileStack size={18} />} title="Page Selection & Range">

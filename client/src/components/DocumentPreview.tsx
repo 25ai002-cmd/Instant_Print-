@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { FileText, Maximize2, X, FileImage, Loader2, Presentation, FileSpreadsheet, ExternalLink, RefreshCw } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight, FileText, Maximize2, X, FileImage, Loader2, Presentation, FileSpreadsheet, ExternalLink, RefreshCw } from "lucide-react";
 import * as pdfjsLib from "pdfjs-dist";
 import { ColorMode, FileMeta, SidesMode } from "../types";
 import { getFilePreviewUrl } from "../services/api";
@@ -13,16 +13,38 @@ interface DocumentPreviewProps {
   colorMode?: ColorMode;
   sides?: SidesMode;
   selectedPagesCount?: number;
+  selectedPages?: number[];
 }
 
-export function DocumentPreview({ sessionId, file, colorMode = "BW", sides = "SINGLE", selectedPagesCount }: DocumentPreviewProps) {
+export function DocumentPreview({
+  sessionId,
+  file,
+  colorMode = "BW",
+  sides = "SINGLE",
+  selectedPagesCount,
+  selectedPages,
+}: DocumentPreviewProps) {
   const [fullscreen, setFullscreen] = useState(false);
   const [loadingPreview, setLoadingPreview] = useState(true);
   const [pdfRenderError, setPdfRenderError] = useState(false);
+  const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
+  const [activeIndex, setActiveIndex] = useState(0);
   const [textContent, setTextContent] = useState<string | null>(null);
   const [viewerProvider, setViewerProvider] = useState<"google" | "office">("google");
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fullscreenContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const effectivePages = useMemo(() => {
+    if (selectedPages !== undefined) {
+      return selectedPages.filter((p) => p >= 1 && p <= (file.pageCount || 1));
+    }
+    return Array.from({ length: Math.max(1, file.pageCount || 1) }, (_, i) => i + 1);
+  }, [selectedPages, file.pageCount]);
+
+  useEffect(() => {
+    setActiveIndex((prev) => (effectivePages.length === 0 ? 0 : Math.min(prev, effectivePages.length - 1)));
+  }, [effectivePages]);
 
   const previewUrl = getFilePreviewUrl(sessionId);
   const absolutePreviewUrl = previewUrl.startsWith("http")
@@ -61,9 +83,10 @@ export function DocumentPreview({ sessionId, file, colorMode = "BW", sides = "SI
     };
   }, [fullscreen]);
 
-  // Render PDF using PDF.js onto HTML canvas
+  // Load PDF document once per previewUrl
   useEffect(() => {
     if (!isPdf) {
+      setPdfDoc(null);
       setLoadingPreview(false);
       return;
     }
@@ -76,25 +99,11 @@ export function DocumentPreview({ sessionId, file, colorMode = "BW", sides = "SI
       try {
         const loadingTask = pdfjsLib.getDocument(previewUrl);
         const pdf = await loadingTask.promise;
-        const page = await pdf.getPage(1);
-
         if (!isMounted) return;
-
-        if (canvasRef.current) {
-          const viewport = page.getViewport({ scale: 1.2 });
-          const canvas = canvasRef.current;
-          const context = canvas.getContext("2d");
-
-          canvas.height = viewport.height;
-          canvas.width = viewport.width;
-
-          if (context) {
-            await page.render({ canvasContext: context, viewport }).promise;
-          }
-        }
+        setPdfDoc(pdf);
         setLoadingPreview(false);
       } catch (err) {
-        console.warn("PDF.js render fallback:", err);
+        console.warn("PDF.js load fallback:", err);
         if (isMounted) {
           setPdfRenderError(true);
           setLoadingPreview(false);
@@ -106,6 +115,81 @@ export function DocumentPreview({ sessionId, file, colorMode = "BW", sides = "SI
       isMounted = false;
     };
   }, [isPdf, previewUrl]);
+
+  // Render ONLY the active selected page onto the inline preview canvas
+  useEffect(() => {
+    if (!isPdf || !pdfDoc || effectivePages.length === 0) return;
+    const pageNum = effectivePages[Math.min(activeIndex, effectivePages.length - 1)];
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const page = await pdfDoc.getPage(pageNum);
+        if (cancelled || !canvasRef.current) return;
+        const viewport = page.getViewport({ scale: 1.2 });
+        const canvas = canvasRef.current;
+        const context = canvas.getContext("2d");
+        canvas.height = viewport.height;
+        canvas.width = viewport.width;
+        if (context) {
+          await page.render({ canvasContext: context, viewport }).promise;
+        }
+      } catch (err) {
+        console.warn("PDF page render error:", err);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isPdf, pdfDoc, effectivePages, activeIndex]);
+
+  // Render ALL selected pages in fullscreen modal (and ONLY selected pages)
+  useEffect(() => {
+    if (!fullscreen || !isPdf || !pdfDoc || !fullscreenContainerRef.current) return;
+    const container = fullscreenContainerRef.current;
+    container.innerHTML = "";
+    let cancelled = false;
+
+    (async () => {
+      for (let i = 0; i < effectivePages.length; i++) {
+        if (cancelled) return;
+        const pageNum = effectivePages[i];
+        try {
+          const page = await pdfDoc.getPage(pageNum);
+          if (cancelled) return;
+          const viewport = page.getViewport({ scale: 1.4 });
+
+          const wrapper = document.createElement("div");
+          wrapper.className = "flex flex-col items-center gap-1.5 w-full";
+
+          const badge = document.createElement("span");
+          badge.className = "text-[11px] font-bold text-slate-300 bg-slate-800 px-2.5 py-0.5 rounded-full";
+          badge.textContent = `Page ${pageNum} (${i + 1} of ${effectivePages.length} selected)`;
+
+          const canvas = document.createElement("canvas");
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          canvas.className = `max-w-full h-auto rounded-lg shadow-xl bg-white ${colorMode === "BW" ? "grayscale" : ""}`;
+
+          const ctx = canvas.getContext("2d");
+          if (ctx) {
+            await page.render({ canvasContext: ctx, viewport }).promise;
+          }
+          if (cancelled) return;
+          wrapper.appendChild(badge);
+          wrapper.appendChild(canvas);
+          container.appendChild(wrapper);
+        } catch {
+          // ignore single-page render error
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [fullscreen, isPdf, pdfDoc, effectivePages, colorMode]);
 
   // Fetch text for text files
   useEffect(() => {
@@ -164,14 +248,48 @@ export function DocumentPreview({ sessionId, file, colorMode = "BW", sides = "SI
             />
           )}
 
-          {/* 2. PDF Canvas Preview */}
-          {isPdf && !pdfRenderError && (
-            <div className="overflow-auto max-h-[260px] w-full flex justify-center">
-              <canvas
-                ref={canvasRef}
-                onClick={() => setFullscreen(true)}
-                className="max-w-full h-auto object-contain rounded border border-slate-200 shadow-sm cursor-pointer"
-              />
+          {/* 2. PDF Canvas Preview (only selected pages) */}
+          {isPdf && !pdfRenderError && effectivePages.length === 0 && (
+            <div className="py-10 text-center text-xs font-semibold text-slate-500">
+              No pages selected. Select at least one page below to preview.
+            </div>
+          )}
+          {isPdf && !pdfRenderError && effectivePages.length > 0 && (
+            <div className="w-full flex flex-col items-center gap-2">
+              <div className="overflow-auto max-h-[230px] w-full flex justify-center">
+                <canvas
+                  ref={canvasRef}
+                  onClick={() => setFullscreen(true)}
+                  className={`max-w-full h-auto object-contain rounded border border-slate-200 shadow-sm cursor-pointer ${
+                    colorMode === "BW" ? "grayscale" : ""
+                  }`}
+                />
+              </div>
+              {effectivePages.length > 1 && (
+                <div className="flex items-center gap-2 text-[11px] font-bold text-slate-600 bg-white px-2.5 py-1 rounded-full border border-slate-200 shadow-sm">
+                  <button
+                    type="button"
+                    disabled={activeIndex <= 0}
+                    onClick={() => setActiveIndex((i) => Math.max(0, i - 1))}
+                    className="p-0.5 rounded hover:bg-slate-100 disabled:opacity-30"
+                    aria-label="Previous selected page"
+                  >
+                    <ChevronLeft size={14} />
+                  </button>
+                  <span>
+                    Page {effectivePages[activeIndex]} ({activeIndex + 1} of {effectivePages.length} selected)
+                  </span>
+                  <button
+                    type="button"
+                    disabled={activeIndex >= effectivePages.length - 1}
+                    onClick={() => setActiveIndex((i) => Math.min(effectivePages.length - 1, i + 1))}
+                    className="p-0.5 rounded hover:bg-slate-100 disabled:opacity-30"
+                    aria-label="Next selected page"
+                  >
+                    <ChevronRight size={14} />
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -399,8 +517,14 @@ export function DocumentPreview({ sessionId, file, colorMode = "BW", sides = "SI
               <img src={previewUrl} alt={file.originalName} className="max-h-full max-w-full object-contain rounded-lg shadow-2xl" />
             )}
 
-            {/* 2. PDF Fullscreen */}
-            {isPdf && (
+            {/* 2. PDF Fullscreen (renders ONLY selected pages) */}
+            {isPdf && !pdfRenderError && (
+              <div
+                ref={fullscreenContainerRef}
+                className="w-full h-full overflow-y-auto flex flex-col items-center gap-4 p-2 sm:p-4"
+              />
+            )}
+            {isPdf && pdfRenderError && (
               <iframe src={previewUrl} title={file.originalName} className="w-full h-full rounded-lg bg-white shadow-2xl border-0" />
             )}
 
