@@ -364,9 +364,11 @@ async function setCloudTrayPaperCount(count: number): Promise<number> {
 
 function calcSheetsNeeded(session: KioskSession): number {
   const totalPhysicalPages = Math.max(1, (session.price?.bwPages || 0) + (session.price?.colorPages || 0));
+  const copiesCount = Math.max(1, session.options?.copies || session.price?.copies || 1);
+  const pagesPerCopy = Math.max(1, Math.round(totalPhysicalPages / copiesCount));
   const sidesDiv = session.options?.sides === "DOUBLE" ? 2 : 1;
   const perSheetDiv = session.options?.pagesPerSheet || 1;
-  return Math.max(1, Math.ceil(totalPhysicalPages / (sidesDiv * perSheetDiv)));
+  return Math.max(1, Math.ceil(pagesPerCopy / (sidesDiv * perSheetDiv))) * copiesCount;
 }
 
 async function getSession(id: string): Promise<KioskSession | null> {

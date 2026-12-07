@@ -474,8 +474,8 @@ class PrinterMonitorService extends EventEmitter {
         ? "grey"
         : "red";
 
-    const isCritical = CRITICAL_STATUSES.has(status);
-    const canAcceptPrintJobs = status === "READY" || status === "TONER_LOW";
+    const isCritical = status === "PAPER_EMPTY" || status === "PRINTER_DISCONNECTED";
+    const canAcceptPrintJobs = !isCritical;
 
     // Subsystem statuses (honest reporting — never claim OK for unsupported idle toner telemetry)
     const paperStatus: PrinterHealthSnapshot["paperStatus"] = isDisconnected

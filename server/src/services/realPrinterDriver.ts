@@ -73,16 +73,8 @@ export class UniversalPrinterDriver implements PrinterDriver {
     switch (snap.status) {
       case "PAPER_EMPTY":
         return { state: "PAPER_EMPTY", error: snap.errorMessage || "Paper tray is empty." };
-      case "TONER_EMPTY":
-        return { state: "OUT_OF_INK", error: snap.errorMessage || "Toner cartridge is empty." };
-      case "PAPER_JAM":
-        return { state: "ERROR", error: snap.errorMessage || "Paper jam detected." };
-      case "COVER_OPEN":
-        return { state: "ERROR", error: snap.errorMessage || "Printer cover is open." };
       case "PRINTER_DISCONNECTED":
         return { state: "OFFLINE", error: snap.errorMessage || "Printer disconnected or offline." };
-      case "PRINTER_ERROR":
-        return { state: "ERROR", error: snap.errorMessage || "Printer hardware error." };
       default:
         return null;
     }

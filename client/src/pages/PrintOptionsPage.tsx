@@ -166,11 +166,10 @@ export function PrintOptionsPage() {
   }
 
   const pagesCount = pageRangeMode === "ALL" ? file.pageCount : selectedPages.length;
-  const totalLogicalPages = pagesCount * copies;
-  const sheetsNeeded = Math.max(
-    1,
-    Math.ceil(totalLogicalPages / ((sides === "DOUBLE" ? 2 : 1) * (pagesPerSheet || 1)))
-  );
+  const sidesDiv = sides === "DOUBLE" ? 2 : 1;
+  const perSheetDiv = pagesPerSheet || 1;
+  const sheetsPerCopy = Math.max(1, Math.ceil(pagesCount / (sidesDiv * perSheetDiv)));
+  const sheetsNeeded = sheetsPerCopy * Math.max(1, copies);
   const trayPaperCount = typeof printer.trayPaperCount === "number" ? printer.trayPaperCount : null;
   const insufficientTrayPaper = trayPaperCount !== null && sheetsNeeded > trayPaperCount;
 

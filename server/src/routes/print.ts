@@ -175,9 +175,11 @@ router.post(
     }
 
     const totalPhysicalPages = session.price.bwPages + session.price.colorPages;
+    const copiesCount = Math.max(1, session.options?.copies || session.price.copies || 1);
+    const pagesPerCopy = Math.max(1, Math.round(totalPhysicalPages / copiesCount));
     const sidesDiv = session.options?.sides === "DOUBLE" ? 2 : 1;
     const perSheetDiv = session.options?.pagesPerSheet || 1;
-    const sheetsNeeded = Math.max(1, Math.ceil(totalPhysicalPages / (sidesDiv * perSheetDiv)));
+    const sheetsNeeded = Math.max(1, Math.ceil(pagesPerCopy / (sidesDiv * perSheetDiv))) * copiesCount;
     const trayPaperCount = await getTrayPaperCount();
 
     if (sheetsNeeded > trayPaperCount) {
