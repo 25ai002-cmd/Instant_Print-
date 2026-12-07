@@ -1,5 +1,13 @@
 import axios from "axios";
-import { DbDocumentRecord, KioskSession, PriceBreakdown, PrintOptions, PrintoutsAnalyticsResponse } from "../types";
+import {
+  AdminPrinterHealthResponse,
+  DbDocumentRecord,
+  KioskSession,
+  PriceBreakdown,
+  PrinterHealthSnapshot,
+  PrintOptions,
+  PrintoutsAnalyticsResponse,
+} from "../types";
 
 export const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL ||
@@ -130,6 +138,17 @@ export async function getPrintStatus(sessionId: string) {
   };
 }
 
+export async function getPrinterStatus(): Promise<PrinterHealthSnapshot> {
+  const { data } = await client.get<PrinterHealthSnapshot>("/printer-status");
+  return data;
+}
+
+export function getPrinterWsUrl(): string {
+  const httpBase = API_BASE_URL.replace(/\/api\/?$/, "");
+  const wsBase = httpBase.replace(/^http/i, "ws");
+  return `${wsBase}/ws/printer-status`;
+}
+
 export async function getPrinterInfo() {
   const { data } = await client.get("/printer-info");
   return data as {
@@ -141,13 +160,23 @@ export async function getPrinterInfo() {
   };
 }
 
-export async function updatePrinterSupplies(supplies: { paperEmpty?: boolean; lowInk?: boolean }) {
-  const { data } = await client.post("/printer/supplies", supplies);
-  return data as { success: boolean; paperEmpty: boolean; lowInk: boolean };
+export async function getAdminPrinterHealth(): Promise<AdminPrinterHealthResponse> {
+  const { data } = await client.get<AdminPrinterHealthResponse>("/admin/printer-health");
+  return data;
 }
 
-export async function selectPrinter(printerName: string) {
-  const { data } = await client.post("/printer/select", { printerName });
+export async function selectAdminPrinter(printerName: string) {
+  const { data } = await client.post("/admin/printer/select", { printerName });
+  return data;
+}
+
+export async function retryAdminOrder(sessionId: string) {
+  const { data } = await client.post(`/admin/orders/${sessionId}/retry`);
+  return data;
+}
+
+export async function reconcileAdminOrder(sessionId: string, action: "COMPLETE" | "REFUND", note?: string) {
+  const { data } = await client.post(`/admin/orders/${sessionId}/reconcile`, { action, note });
   return data;
 }
 

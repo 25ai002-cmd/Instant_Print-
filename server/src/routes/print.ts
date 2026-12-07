@@ -1,62 +1,75 @@
-import { Router } from "express";
+import { Router, Request, Response, NextFunction } from "express";
 import { sessionManager } from "../services/sessionManager";
-import { printerDriver } from "../services/printerSimulator";
 import { realBrotherPrinterDriver } from "../services/realPrinterDriver";
-import { upsertPrintoutRecord } from "../services/database";
+import { printerMonitor } from "../services/printerMonitor";
+import {
+  getPrintoutRecordById,
+  listPendingOrUncertainOrders,
+  listPrinterStatusLogs,
+  updatePrintOrderStatus,
+  upsertPrintoutRecord,
+} from "../services/database";
 import { asyncHandler } from "../middleware/errorHandler";
 
 const router = Router();
 
-// Endpoint to list all installed hardware physical printers
+/**
+ * Protects internal printer management & order reconciliation endpoints.
+ * If ADMIN_API_KEY is configured, requires matching x-admin-key header.
+ * Otherwise, restricts access to localhost / kiosk machine only (blocks remote Wi-Fi phones).
+ */
+function requireAdminAccess(req: Request, res: Response, next: NextFunction): void {
+  const configuredKey = process.env.ADMIN_API_KEY;
+  if (configuredKey) {
+    const provided = req.headers["x-admin-key"];
+    if (provided !== configuredKey) {
+      res.status(403).json({ error: { message: "Admin authorization required", code: "FORBIDDEN" } });
+      return;
+    }
+    next();
+    return;
+  }
+
+  const ip = req.ip || req.socket.remoteAddress || "";
+  const isLocal = ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1";
+  if (!isLocal) {
+    res.status(403).json({ error: { message: "Admin controls are restricted to the kiosk host", code: "FORBIDDEN" } });
+    return;
+  }
+  next();
+}
+
+// Public read-only real-time printer status for kiosk & mobile UI
 router.get(
-  "/printers",
+  "/printer-status",
   asyncHandler(async (_req, res) => {
-    const list = await realBrotherPrinterDriver.refreshPrinters();
-    res.json({
-      availablePrinters: list,
-      activePrinter: realBrotherPrinterDriver.detectedPrinterName,
-    });
+    const snap = printerMonitor.getLatestSnapshot();
+    const { raw: _raw, ...publicSnap } = snap;
+    res.json(publicSnap);
   })
 );
 
-// Endpoint to check active printer status
+// Backward-compatible printer info endpoint backed by real hardware monitor
 router.get(
   "/printer-info",
   asyncHandler(async (_req, res) => {
-    const list = await realBrotherPrinterDriver.refreshPrinters();
-    const active = realBrotherPrinterDriver.detectedPrinterName;
-    const supplies = realBrotherPrinterDriver.getSupplyStatus();
+    const snap = printerMonitor.getLatestSnapshot();
     res.json({
-      connected: !!active,
-      printerName: active || "No physical printer detected (simulation active)",
-      availablePrinters: list,
-      paperEmpty: supplies.paperEmpty,
-      lowInk: supplies.lowInk,
+      connected: snap.connectionStatus === "CONNECTED",
+      printerName: snap.printerName,
+      model: snap.model,
+      status: snap.status,
+      severity: snap.severity,
+      canAcceptPrintJobs: snap.canAcceptPrintJobs,
+      availablePrinters: snap.availablePrinters,
+      paperEmpty: snap.status === "PAPER_EMPTY",
+      lowInk: snap.status === "TONER_LOW" || snap.status === "TONER_EMPTY",
+      paperStatus: snap.paperStatus,
+      tonerStatus: snap.tonerStatus,
+      coverStatus: snap.coverStatus,
+      errorMessage: snap.errorMessage,
+      lastSuccessfulCommunication: snap.lastSuccessfulCommunication,
     });
-  })
-);
-
-// Endpoint to update/reset printer paper & ink supply status
-router.post(
-  "/printer/supplies",
-  asyncHandler(async (req, res) => {
-    const { paperEmpty, lowInk } = req.body as { paperEmpty?: boolean; lowInk?: boolean };
-    const updated = realBrotherPrinterDriver.setSupplyStatus({ paperEmpty, lowInk });
-    res.json({ success: true, ...updated });
-  })
-);
-
-// Endpoint to select specific printer by name
-router.post(
-  "/printer/select",
-  asyncHandler(async (req, res) => {
-    const { printerName } = req.body as { printerName: string };
-    if (!printerName) {
-      res.status(400).json({ error: "printerName is required" });
-      return;
-    }
-    realBrotherPrinterDriver.setPrinter(printerName);
-    res.json({ success: true, activePrinter: printerName });
   })
 );
 
@@ -64,6 +77,12 @@ router.post(
 router.get(
   "/pending-print-jobs",
   asyncHandler(async (req, res) => {
+    const snap = printerMonitor.getLatestSnapshot();
+    if (!snap.canAcceptPrintJobs) {
+      res.json([]);
+      return;
+    }
+
     const host = ((req.headers["x-forwarded-host"] as string) || req.headers.host || "").split(",")[0].trim();
     const rawProto = (req.headers["x-forwarded-proto"] as string) || req.protocol || "https";
     const proto = rawProto.split(",")[0].trim();
@@ -71,7 +90,7 @@ router.get(
 
     const activeSessions = sessionManager.getAllSessions();
     const pendingJobs = activeSessions
-      .filter((s) => (s.stage === "PRINTING" || s.stage === "COMPLETED" || s.payment?.status === "PAID") && s.file && !s.spooledToPhysical)
+      .filter((s) => s.stage === "PRINTING" && s.payment?.status === "PAID" && s.file && !s.spooledToPhysical)
       .map((s) => ({
         sessionId: s.id,
         originalName: s.file!.originalName,
@@ -91,6 +110,7 @@ router.get(
 
 router.post(
   "/mark-spooled",
+  requireAdminAccess,
   asyncHandler(async (req, res) => {
     const { sessionId } = req.body as { sessionId: string };
     if (sessionId) {
@@ -117,22 +137,64 @@ router.post(
       throw err;
     }
 
+    // Duplicate print prevention: check session & persistent DB state
+    const existingRecord = await getPrintoutRecordById(session.id);
+    if (
+      session.spooledToPhysical ||
+      existingRecord?.printStatus === "COMPLETED" ||
+      existingRecord?.printStatus === "PRINTING" ||
+      existingRecord?.printStatus === "SPOOLING" ||
+      existingRecord?.printStatus === "UNCERTAIN_NEEDS_RECONCILIATION"
+    ) {
+      res.json(session);
+      return;
+    }
+
+    // Check real-time printer hardware status before sending any print command
+    const snap = await printerMonitor.pollNow();
+    if (!snap.canAcceptPrintJobs) {
+      // Preserve paid order safely in DB as PAID_WAITING
+      const waitingSession = sessionManager.update(session.id, {
+        stage: "ERROR",
+        errorMessage: snap.errorMessage || `Printer unavailable (${snap.status})`,
+      });
+      await upsertPrintoutRecord(waitingSession, "PAID_WAITING", snap.errorMessage || snap.status);
+
+      res.status(503).json({
+        error: {
+          message: snap.errorMessage || "Printer is currently unavailable. Your payment is safe.",
+          code: "PRINTER_UNAVAILABLE",
+          printerStatus: snap.status,
+        },
+        session: waitingSession,
+      });
+      return;
+    }
+
     const totalPhysicalPages = session.price.bwPages + session.price.colorPages;
     const filePath = session.file?.storedPath;
 
-    // Use Universal Physical Printer Driver if printer detected, otherwise fallback to simulator
-    const activeDriver = realBrotherPrinterDriver.detectedPrinterName
-      ? realBrotherPrinterDriver
-      : printerDriver;
+    await upsertPrintoutRecord(session, "SPOOLING");
+    await realBrotherPrinterDriver.startJob(session.id, totalPhysicalPages, filePath, session.options);
 
-    await activeDriver.startJob(session.id, totalPhysicalPages, filePath, session.options);
+    const jobState = realBrotherPrinterDriver.getState(session.id);
+    const wasSpooled = realBrotherPrinterDriver.wasSpooled(session.id);
 
     const updated = sessionManager.update(session.id, {
       stage: "PRINTING",
-      printJob: activeDriver.getState(session.id),
+      spooledToPhysical: wasSpooled,
+      printJob: jobState,
     });
 
-    await upsertPrintoutRecord(updated, false);
+    if (jobState && ["PAPER_EMPTY", "OUT_OF_INK", "OFFLINE", "ERROR"].includes(jobState.state)) {
+      await upsertPrintoutRecord(
+        updated,
+        wasSpooled ? "UNCERTAIN_NEEDS_RECONCILIATION" : "FAILED_NEEDS_RECOVERY",
+        jobState.error || snap.errorMessage || jobState.state
+      );
+    } else {
+      await upsertPrintoutRecord(updated, "PRINTING");
+    }
 
     res.json(updated);
   })
@@ -148,37 +210,160 @@ router.get(
       throw err;
     }
     const session = sessionManager.requireSession(sessionId);
-    const activeDriver = realBrotherPrinterDriver.detectedPrinterName
-      ? realBrotherPrinterDriver
-      : printerDriver;
-
-    const jobState = activeDriver.getState(sessionId);
-    const supplies = realBrotherPrinterDriver.getSupplyStatus();
+    const snap = printerMonitor.getLatestSnapshot();
+    const jobState = realBrotherPrinterDriver.getState(sessionId);
     let effectiveStage = session.stage;
 
     if (jobState) {
-      if (jobState.state === "PAPER_EMPTY") {
-        realBrotherPrinterDriver.setSupplyStatus({ paperEmpty: true });
-      } else if (jobState.state === "OUT_OF_INK") {
-        realBrotherPrinterDriver.setSupplyStatus({ lowInk: true });
-      } else if (supplies.paperEmpty && jobState.state !== "COMPLETED") {
-        jobState.state = "PAPER_EMPTY";
-        jobState.error = "There is no paper in the printing machine. Insert new printing pages.";
-      }
-
-      effectiveStage = jobState.state === "COMPLETED" && !supplies.paperEmpty ? "COMPLETED" : session.stage;
-      const updated = sessionManager.update(sessionId, { printJob: jobState, stage: effectiveStage });
-      if (effectiveStage === "COMPLETED") {
-        await upsertPrintoutRecord(updated, true);
+      const isFaultState = ["PAPER_EMPTY", "OUT_OF_INK", "OFFLINE", "ERROR"].includes(jobState.state);
+      if (jobState.state === "COMPLETED" && snap.canAcceptPrintJobs) {
+        effectiveStage = "COMPLETED";
+        const updated = sessionManager.update(sessionId, { printJob: jobState, stage: "COMPLETED" });
+        await upsertPrintoutRecord(updated, "COMPLETED");
+      } else if (isFaultState || snap.isCritical) {
+        const wasSpooled = Boolean(session.spooledToPhysical || realBrotherPrinterDriver.wasSpooled(sessionId));
+        const updated = sessionManager.update(sessionId, { printJob: jobState, stage: session.stage });
+        await upsertPrintoutRecord(
+          updated,
+          wasSpooled ? "UNCERTAIN_NEEDS_RECONCILIATION" : "FAILED_NEEDS_RECOVERY",
+          jobState.error || snap.errorMessage || snap.status
+        );
+      } else {
+        sessionManager.update(sessionId, { printJob: jobState });
       }
     }
 
     res.json({
       stage: effectiveStage,
       printJob: jobState ?? session.printJob,
-      paperEmpty: supplies.paperEmpty,
-      lowInk: supplies.lowInk,
+      printerStatus: snap.status,
+      paperEmpty: snap.status === "PAPER_EMPTY",
+      lowInk: snap.status === "TONER_LOW" || snap.status === "TONER_EMPTY",
+      isCritical: snap.isCritical,
     });
+  })
+);
+
+// ============================================================================
+// ADMIN-ONLY PRINTER HEALTH, LOGS & SAFE ORDER RECOVERY ENDPOINTS
+// ============================================================================
+
+router.get(
+  "/admin/printer-health",
+  requireAdminAccess,
+  asyncHandler(async (_req, res) => {
+    const snapshot = printerMonitor.getLatestSnapshot();
+    const [pendingOrders, logs] = await Promise.all([
+      listPendingOrUncertainOrders(),
+      listPrinterStatusLogs(30),
+    ]);
+    res.json({
+      printer: snapshot,
+      pendingOrdersCount: pendingOrders.length,
+      pendingOrders,
+      recentLogs: logs,
+    });
+  })
+);
+
+router.post(
+  "/admin/printer/select",
+  requireAdminAccess,
+  asyncHandler(async (req, res) => {
+    const { printerName } = req.body as { printerName: string };
+    if (!printerName) {
+      res.status(400).json({ error: { message: "printerName is required" } });
+      return;
+    }
+    realBrotherPrinterDriver.setPrinter(printerName);
+    const snapshot = await printerMonitor.pollNow();
+    res.json({ success: true, activePrinter: printerName, printer: snapshot });
+  })
+);
+
+router.post(
+  "/admin/orders/:sessionId/retry",
+  requireAdminAccess,
+  asyncHandler(async (req, res) => {
+    const { sessionId } = req.params;
+    const snap = await printerMonitor.pollNow();
+    if (!snap.canAcceptPrintJobs) {
+      res.status(503).json({
+        error: { message: `Cannot retry while printer status is ${snap.status}`, code: "PRINTER_UNAVAILABLE" },
+      });
+      return;
+    }
+
+    const record = await getPrintoutRecordById(sessionId);
+    if (!record) {
+      res.status(404).json({ error: { message: "Order not found" } });
+      return;
+    }
+    if (record.printStatus === "COMPLETED" || record.printStatus === "REFUNDED") {
+      res.status(409).json({ error: { message: `Order is already ${record.printStatus}` } });
+      return;
+    }
+
+    const session = sessionManager.get(sessionId);
+    if (!session || !session.file || !session.price) {
+      res.status(409).json({
+        error: { message: "Session file is no longer in memory; please mark completed or refund manually." },
+      });
+      return;
+    }
+
+    realBrotherPrinterDriver.cancelJob(sessionId);
+    sessionManager.update(sessionId, { spooledToPhysical: false });
+    await updatePrintOrderStatus(sessionId, "PRINTING", null, "Admin triggered controlled recovery retry");
+    await realBrotherPrinterDriver.startJob(
+      sessionId,
+      session.price.bwPages + session.price.colorPages,
+      session.file.storedPath,
+      session.options
+    );
+    const updated = sessionManager.update(sessionId, {
+      stage: "PRINTING",
+      spooledToPhysical: realBrotherPrinterDriver.wasSpooled(sessionId),
+      printJob: realBrotherPrinterDriver.getState(sessionId),
+    });
+
+    res.json({ success: true, session: updated });
+  })
+);
+
+router.post(
+  "/admin/orders/:sessionId/reconcile",
+  requireAdminAccess,
+  asyncHandler(async (req, res) => {
+    const { sessionId } = req.params;
+    const { action, note } = req.body as { action: "COMPLETE" | "REFUND"; note?: string };
+    const record = await getPrintoutRecordById(sessionId);
+    if (!record) {
+      res.status(404).json({ error: { message: "Order not found" } });
+      return;
+    }
+
+    if (action === "COMPLETE") {
+      await updatePrintOrderStatus(sessionId, "COMPLETED", null, note || "Admin verified physical printout completed");
+      if (sessionManager.get(sessionId)) {
+        sessionManager.update(sessionId, { stage: "COMPLETED" });
+      }
+      res.json({ success: true, printStatus: "COMPLETED" });
+      return;
+    }
+
+    if (action === "REFUND") {
+      await updatePrintOrderStatus(
+        sessionId,
+        "REFUNDED",
+        record.errorReason || "Printer fault prevented completion",
+        note || "Admin marked order for refund / manual resolution"
+      );
+      res.json({ success: true, printStatus: "REFUNDED" });
+      return;
+    }
+
+    res.status(400).json({ error: { message: "action must be COMPLETE or REFUND" } });
   })
 );
 

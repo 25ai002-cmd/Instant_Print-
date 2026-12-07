@@ -1,6 +1,7 @@
 import path from "path";
 import fs from "fs";
 import sqlite3 from "sqlite3";
+import { Pool } from "pg";
 import { KioskSession, PrintOptions, PriceBreakdown } from "../types/session";
 
 const DATA_DIR = path.join(__dirname, "../../data");
@@ -9,9 +10,59 @@ if (!fs.existsSync(DATA_DIR)) {
 }
 
 const DB_PATH = path.join(DATA_DIR, "printatm.db");
+const DATABASE_URL = process.env.DATABASE_URL || "";
+const USE_POSTGRES = DATABASE_URL.startsWith("postgres://") || DATABASE_URL.startsWith("postgresql://");
 
-const sqlite = sqlite3.verbose();
-const db = new sqlite.Database(DB_PATH);
+let pgPool: Pool | null = null;
+let sqliteDb: sqlite3.Database | null = null;
+
+if (USE_POSTGRES) {
+  pgPool = new Pool({ connectionString: DATABASE_URL });
+} else {
+  const sqlite = sqlite3.verbose();
+  sqliteDb = new sqlite.Database(DB_PATH);
+}
+
+function toPgPlaceholders(sql: string): string {
+  let idx = 0;
+  return sql.replace(/\?/g, () => `$${++idx}`);
+}
+
+function dbRun(sql: string, params: any[] = []): Promise<void> {
+  if (pgPool) {
+    return pgPool.query(toPgPlaceholders(sql), params).then(() => undefined);
+  }
+  return new Promise((resolve, reject) => {
+    sqliteDb!.run(sql, params, (err: any) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+}
+
+function dbGet<T = any>(sql: string, params: any[] = []): Promise<T | undefined> {
+  if (pgPool) {
+    return pgPool.query(toPgPlaceholders(sql), params).then((res) => (res.rows[0] as T) || undefined);
+  }
+  return new Promise((resolve, reject) => {
+    sqliteDb!.get(sql, params, (err: any, row: any) => {
+      if (err) reject(err);
+      else resolve(row as T | undefined);
+    });
+  });
+}
+
+function dbAll<T = any>(sql: string, params: any[] = []): Promise<T[]> {
+  if (pgPool) {
+    return pgPool.query(toPgPlaceholders(sql), params).then((res) => res.rows as T[]);
+  }
+  return new Promise((resolve, reject) => {
+    sqliteDb!.all(sql, params, (err: any, rows: any[]) => {
+      if (err) reject(err);
+      else resolve((rows || []) as T[]);
+    });
+  });
+}
 
 export interface DbDocumentRecord {
   id: string;
@@ -35,70 +86,84 @@ export interface DbDocumentRecord {
   updated_at: number;
 }
 
-export function initDatabase(): Promise<void> {
-  return new Promise((resolve, reject) => {
-    db.run(
-      `CREATE TABLE IF NOT EXISTS uploaded_documents (
-        id TEXT PRIMARY KEY,
-        access_code TEXT UNIQUE NOT NULL,
-        session_id TEXT NOT NULL,
-        original_name TEXT NOT NULL,
-        stored_path TEXT NOT NULL,
-        mime_type TEXT NOT NULL,
-        size_bytes INTEGER NOT NULL,
-        page_count INTEGER NOT NULL,
-        color_page_count INTEGER NOT NULL,
-        bw_page_count INTEGER NOT NULL,
-        blank_page_count INTEGER NOT NULL,
-        orientation TEXT NOT NULL,
-        detected_paper_size TEXT NOT NULL,
-        options_json TEXT,
-        price_json TEXT,
-        payment_status TEXT DEFAULT 'NONE',
-        print_status TEXT DEFAULT 'AWAITING',
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
-      )`,
-      (err: any) => {
-        if (err) {
-          console.error("[Database] Error creating uploaded_documents table:", err);
-          reject(err);
-        } else {
-          db.run(
-            `CREATE TABLE IF NOT EXISTS printout_records (
-              id TEXT PRIMARY KEY,
-              session_id TEXT NOT NULL,
-              file_name TEXT NOT NULL,
-              access_code TEXT,
-              color_mode TEXT NOT NULL,
-              paper_size TEXT NOT NULL,
-              sides TEXT NOT NULL,
-              copies INTEGER NOT NULL,
-              bw_pages INTEGER NOT NULL,
-              color_pages INTEGER NOT NULL,
-              total_pages INTEGER NOT NULL,
-              amount REAL NOT NULL,
-              currency TEXT DEFAULT 'INR',
-              order_id TEXT,
-              payment_status TEXT NOT NULL,
-              print_status TEXT NOT NULL,
-              created_at INTEGER NOT NULL,
-              completed_at INTEGER
-            )`,
-            (err2: any) => {
-              if (err2) {
-                console.error("[Database] Error creating printout_records table:", err2);
-                reject(err2);
-              } else {
-                console.log("[Database] SQLite database initialized at:", DB_PATH);
-                resolve();
-              }
-            }
-          );
-        }
-      }
-    );
-  });
+export async function initDatabase(): Promise<void> {
+  await dbRun(`CREATE TABLE IF NOT EXISTS uploaded_documents (
+    id TEXT PRIMARY KEY,
+    access_code TEXT UNIQUE NOT NULL,
+    session_id TEXT NOT NULL,
+    original_name TEXT NOT NULL,
+    stored_path TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    page_count INTEGER NOT NULL,
+    color_page_count INTEGER NOT NULL,
+    bw_page_count INTEGER NOT NULL,
+    blank_page_count INTEGER NOT NULL,
+    orientation TEXT NOT NULL,
+    detected_paper_size TEXT NOT NULL,
+    options_json TEXT,
+    price_json TEXT,
+    payment_status TEXT DEFAULT 'NONE',
+    print_status TEXT DEFAULT 'AWAITING',
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL
+  )`);
+
+  await dbRun(`CREATE TABLE IF NOT EXISTS printout_records (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    access_code TEXT,
+    color_mode TEXT NOT NULL,
+    paper_size TEXT NOT NULL,
+    sides TEXT NOT NULL,
+    copies INTEGER NOT NULL,
+    bw_pages INTEGER NOT NULL,
+    color_pages INTEGER NOT NULL,
+    total_pages INTEGER NOT NULL,
+    amount REAL NOT NULL,
+    currency TEXT DEFAULT 'INR',
+    order_id TEXT,
+    payment_status TEXT NOT NULL,
+    print_status TEXT NOT NULL,
+    error_reason TEXT,
+    resolution_note TEXT,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT,
+    completed_at BIGINT
+  )`);
+
+  // Safe migrations for existing SQLite/PostgreSQL databases
+  for (const colDef of [
+    "error_reason TEXT",
+    "resolution_note TEXT",
+    "updated_at BIGINT",
+  ]) {
+    try {
+      await dbRun(`ALTER TABLE printout_records ADD COLUMN ${colDef}`);
+    } catch {
+      // Column already exists
+    }
+  }
+
+  await dbRun(`CREATE TABLE IF NOT EXISTS printer_status_logs (
+    id TEXT PRIMARY KEY,
+    printer_name TEXT NOT NULL,
+    previous_status TEXT,
+    status TEXT NOT NULL,
+    connection_status TEXT NOT NULL,
+    paper_status TEXT NOT NULL,
+    toner_status TEXT NOT NULL,
+    cover_status TEXT NOT NULL,
+    error_message TEXT,
+    created_at BIGINT NOT NULL
+  )`);
+
+  console.log(
+    USE_POSTGRES
+      ? "[Database] PostgreSQL database initialized."
+      : `[Database] SQLite database initialized at: ${DB_PATH}`
+  );
 }
 
 export function generateAccessCode(): string {
@@ -135,12 +200,19 @@ export function saveDocumentRecord(session: KioskSession, accessCode: string): P
   };
 
   const sql = `
-    INSERT OR REPLACE INTO uploaded_documents (
+    INSERT INTO uploaded_documents (
       id, access_code, session_id, original_name, stored_path, mime_type,
       size_bytes, page_count, color_page_count, bw_page_count, blank_page_count,
       orientation, detected_paper_size, options_json, price_json, payment_status,
       print_status, created_at, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      access_code = excluded.access_code,
+      options_json = excluded.options_json,
+      price_json = excluded.price_json,
+      payment_status = excluded.payment_status,
+      print_status = excluded.print_status,
+      updated_at = excluded.updated_at
   `;
 
   const params = [
@@ -165,56 +237,20 @@ export function saveDocumentRecord(session: KioskSession, accessCode: string): P
     record.updated_at,
   ];
 
-  return new Promise((resolve, reject) => {
-    db.run(sql, params, function (this: any, err: any) {
-      if (err) {
-        console.error("[Database] Error saving document record:", err);
-        reject(err);
-      } else {
-        resolve(record);
-      }
-    });
-  });
+  return dbRun(sql, params).then(() => record);
 }
 
 export function getDocumentByAccessCode(accessCode: string): Promise<DbDocumentRecord | undefined> {
   const cleanCode = accessCode.replace(/\s+/g, "");
-  const sql = `SELECT * FROM uploaded_documents WHERE access_code = ?`;
-  return new Promise((resolve, reject) => {
-    db.get(sql, [cleanCode], (err: any, row: any) => {
-      if (err) {
-        reject(err);
-      } else {
-        resolve(row as DbDocumentRecord | undefined);
-      }
-    });
-  });
+  return dbGet<DbDocumentRecord>(`SELECT * FROM uploaded_documents WHERE access_code = ?`, [cleanCode]);
 }
 
 export function getDocumentById(id: string): Promise<DbDocumentRecord | undefined> {
-  const sql = `SELECT * FROM uploaded_documents WHERE id = ?`;
-  return new Promise((resolve, reject) => {
-    db.get(sql, [id], (err: any, row: any) => {
-      if (err) {
-        reject(err);
-      } else {
-        resolve(row as DbDocumentRecord | undefined);
-      }
-    });
-  });
+  return dbGet<DbDocumentRecord>(`SELECT * FROM uploaded_documents WHERE id = ?`, [id]);
 }
 
 export function listPendingDocuments(): Promise<DbDocumentRecord[]> {
-  const sql = `SELECT * FROM uploaded_documents ORDER BY updated_at DESC LIMIT 50`;
-  return new Promise((resolve, reject) => {
-    db.all(sql, [], (err: any, rows: any) => {
-      if (err) {
-        reject(err);
-      } else {
-        resolve(rows as DbDocumentRecord[]);
-      }
-    });
-  });
+  return dbAll<DbDocumentRecord>(`SELECT * FROM uploaded_documents ORDER BY updated_at DESC LIMIT 50`, []);
 }
 
 export function updateDocumentStatus(
@@ -252,22 +288,11 @@ export function updateDocumentStatus(
   params.push(Date.now());
   params.push(id);
 
-  const sql = `UPDATE uploaded_documents SET ${fields.join(", ")} WHERE id = ?`;
-  return new Promise((resolve, reject) => {
-    db.run(sql, params, (err: any) => {
-      if (err) reject(err);
-      else resolve();
-    });
-  });
+  return dbRun(`UPDATE uploaded_documents SET ${fields.join(", ")} WHERE id = ?`, params);
 }
 
 export function deleteDocumentRecord(id: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    db.run(`DELETE FROM uploaded_documents WHERE id = ?`, [id], (err: any) => {
-      if (err) reject(err);
-      else resolve();
-    });
-  });
+  return dbRun(`DELETE FROM uploaded_documents WHERE id = ?`, [id]);
 }
 
 export interface DbPrintoutRecord {
@@ -287,13 +312,33 @@ export interface DbPrintoutRecord {
   orderId?: string;
   paymentStatus: string;
   printStatus: string;
+  errorReason?: string;
+  resolutionNote?: string;
   createdAt: number;
+  updatedAt?: number;
   completedAt?: number;
 }
 
-export function upsertPrintoutRecord(session: KioskSession, completed = false): Promise<void> {
+export interface PrinterStatusLogRecord {
+  id: string;
+  printerName: string;
+  previousStatus?: string;
+  status: string;
+  connectionStatus: string;
+  paperStatus: string;
+  tonerStatus: string;
+  coverStatus: string;
+  errorMessage?: string;
+  createdAt: number;
+}
+
+export async function upsertPrintoutRecord(
+  session: KioskSession,
+  completedOrStatus: boolean | string = false,
+  errorReason?: string
+): Promise<void> {
   if (!session.price || !session.payment || session.payment.status !== "PAID") {
-    return Promise.resolve();
+    return;
   }
 
   const now = Date.now();
@@ -301,84 +346,174 @@ export function upsertPrintoutRecord(session: KioskSession, completed = false): 
   const colorPages = session.price.colorPages || 0;
   const totalPages = Math.max(1, bwPages + colorPages);
 
-  return new Promise((resolve, reject) => {
-    db.get(`SELECT created_at, completed_at, print_status FROM printout_records WHERE id = ?`, [session.id], (err: any, row: any) => {
-      if (err) {
-        reject(err);
-        return;
-      }
-      const createdAt = row?.created_at || session.createdAt || now;
-      const isCompleted = completed || session.stage === "COMPLETED" || row?.print_status === "COMPLETED";
-      const completedAt = isCompleted ? (row?.completed_at || now) : null;
-      const printStatus = isCompleted ? "COMPLETED" : "PRINTING";
+  const row = await dbGet<{ created_at: number; completed_at: number | null; print_status: string }>(
+    `SELECT created_at, completed_at, print_status FROM printout_records WHERE id = ?`,
+    [session.id]
+  );
 
-      const sql = `
-        INSERT OR REPLACE INTO printout_records (
-          id, session_id, file_name, access_code, color_mode, paper_size, sides, copies,
-          bw_pages, color_pages, total_pages, amount, currency, order_id, payment_status,
-          print_status, created_at, completed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `;
-      const params = [
-        session.id,
-        session.id,
-        session.file?.originalName || "Document",
-        session.accessCode || session.file?.accessCode || null,
-        session.options?.colorMode || "BW",
-        session.options?.paperSize || session.file?.detectedPaperSize || "A4",
-        session.options?.sides || "SINGLE",
-        session.options?.copies || session.price?.copies || 1,
-        bwPages,
-        colorPages,
-        totalPages,
-        session.price!.total,
-        session.price!.currency || "INR",
-        session.payment?.orderId || null,
-        session.payment!.status,
-        printStatus,
-        createdAt,
-        completedAt,
-      ];
+  const createdAt = Number(row?.created_at) || session.createdAt || now;
+  const explicitStatus = typeof completedOrStatus === "string" ? completedOrStatus : undefined;
+  const isCompleted =
+    explicitStatus === "COMPLETED" ||
+    completedOrStatus === true ||
+    session.stage === "COMPLETED" ||
+    row?.print_status === "COMPLETED";
 
-      db.run(sql, params, (runErr: any) => {
-        if (runErr) reject(runErr);
-        else resolve();
-      });
-    });
-  });
+  const printStatus = explicitStatus || (isCompleted ? "COMPLETED" : "PRINTING");
+  const completedAt = isCompleted ? Number(row?.completed_at) || now : null;
+
+  const sql = `
+    INSERT INTO printout_records (
+      id, session_id, file_name, access_code, color_mode, paper_size, sides, copies,
+      bw_pages, color_pages, total_pages, amount, currency, order_id, payment_status,
+      print_status, error_reason, created_at, updated_at, completed_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      payment_status = excluded.payment_status,
+      print_status = excluded.print_status,
+      error_reason = COALESCE(excluded.error_reason, printout_records.error_reason),
+      updated_at = excluded.updated_at,
+      completed_at = COALESCE(excluded.completed_at, printout_records.completed_at)
+  `;
+
+  const params = [
+    session.id,
+    session.id,
+    session.file?.originalName || "Document",
+    session.accessCode || session.file?.accessCode || null,
+    session.options?.colorMode || "BW",
+    session.options?.paperSize || session.file?.detectedPaperSize || "A4",
+    session.options?.sides || "SINGLE",
+    session.options?.copies || session.price?.copies || 1,
+    bwPages,
+    colorPages,
+    totalPages,
+    session.price!.total,
+    session.price!.currency || "INR",
+    session.payment?.orderId || null,
+    session.payment!.status,
+    printStatus,
+    errorReason || null,
+    createdAt,
+    now,
+    completedAt,
+  ];
+
+  await dbRun(sql, params);
 }
 
-export function listPrintoutRecords(): Promise<DbPrintoutRecord[]> {
-  return new Promise((resolve, reject) => {
-    db.all(`SELECT * FROM printout_records ORDER BY created_at DESC`, [], (err: any, rows: any[]) => {
-      if (err) {
-        reject(err);
-        return;
-      }
-      resolve(
-        (rows || []).map((r) => ({
-          id: r.id,
-          sessionId: r.session_id,
-          fileName: r.file_name,
-          accessCode: r.access_code || undefined,
-          colorMode: r.color_mode,
-          paperSize: r.paper_size,
-          sides: r.sides,
-          copies: r.copies,
-          bwPages: r.bw_pages,
-          colorPages: r.color_pages,
-          totalPages: r.total_pages,
-          amount: r.amount,
-          currency: r.currency || "INR",
-          orderId: r.order_id || undefined,
-          paymentStatus: r.payment_status,
-          printStatus: r.print_status,
-          createdAt: r.created_at,
-          completedAt: r.completed_at || undefined,
-        }))
-      );
-    });
-  });
+function mapPrintoutRow(r: any): DbPrintoutRecord {
+  return {
+    id: r.id,
+    sessionId: r.session_id,
+    fileName: r.file_name,
+    accessCode: r.access_code || undefined,
+    colorMode: r.color_mode,
+    paperSize: r.paper_size,
+    sides: r.sides,
+    copies: Number(r.copies) || 1,
+    bwPages: Number(r.bw_pages) || 0,
+    colorPages: Number(r.color_pages) || 0,
+    totalPages: Number(r.total_pages) || 0,
+    amount: Number(r.amount) || 0,
+    currency: r.currency || "INR",
+    orderId: r.order_id || undefined,
+    paymentStatus: r.payment_status,
+    printStatus: r.print_status,
+    errorReason: r.error_reason || undefined,
+    resolutionNote: r.resolution_note || undefined,
+    createdAt: Number(r.created_at),
+    updatedAt: r.updated_at ? Number(r.updated_at) : undefined,
+    completedAt: r.completed_at ? Number(r.completed_at) : undefined,
+  };
+}
+
+export async function listPrintoutRecords(): Promise<DbPrintoutRecord[]> {
+  const rows = await dbAll(`SELECT * FROM printout_records ORDER BY created_at DESC`, []);
+  return rows.map(mapPrintoutRow);
+}
+
+export async function getPrintoutRecordById(id: string): Promise<DbPrintoutRecord | undefined> {
+  const row = await dbGet(`SELECT * FROM printout_records WHERE id = ?`, [id]);
+  return row ? mapPrintoutRow(row) : undefined;
+}
+
+export async function listPendingOrUncertainOrders(): Promise<DbPrintoutRecord[]> {
+  const rows = await dbAll(
+    `SELECT * FROM printout_records
+     WHERE payment_status = 'PAID'
+       AND print_status IN ('PAID_WAITING', 'SPOOLING', 'PRINTING', 'FAILED_NEEDS_RECOVERY', 'UNCERTAIN_NEEDS_RECONCILIATION', 'REFUND_REQUESTED')
+     ORDER BY created_at DESC`,
+    []
+  );
+  return rows.map(mapPrintoutRow);
+}
+
+export async function updatePrintOrderStatus(
+  id: string,
+  printStatus: string,
+  errorReason?: string | null,
+  resolutionNote?: string | null
+): Promise<void> {
+  const now = Date.now();
+  const completedAt = printStatus === "COMPLETED" ? now : null;
+  await dbRun(
+    `UPDATE printout_records
+     SET print_status = ?,
+         error_reason = COALESCE(?, error_reason),
+         resolution_note = COALESCE(?, resolution_note),
+         updated_at = ?,
+         completed_at = COALESCE(?, completed_at)
+     WHERE id = ?`,
+    [printStatus, errorReason ?? null, resolutionNote ?? null, now, completedAt, id]
+  );
+}
+
+export async function logPrinterStatusEvent(event: {
+  printerName: string;
+  previousStatus?: string;
+  status: string;
+  connectionStatus: string;
+  paperStatus: string;
+  tonerStatus: string;
+  coverStatus: string;
+  errorMessage?: string | null;
+}): Promise<void> {
+  const id = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  await dbRun(
+    `INSERT INTO printer_status_logs (
+      id, printer_name, previous_status, status, connection_status,
+      paper_status, toner_status, cover_status, error_message, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id,
+      event.printerName,
+      event.previousStatus || null,
+      event.status,
+      event.connectionStatus,
+      event.paperStatus,
+      event.tonerStatus,
+      event.coverStatus,
+      event.errorMessage || null,
+      Date.now(),
+    ]
+  );
+}
+
+export async function listPrinterStatusLogs(limit = 50): Promise<PrinterStatusLogRecord[]> {
+  const rows = await dbAll(`SELECT * FROM printer_status_logs ORDER BY created_at DESC LIMIT ?`, [limit]);
+  return rows.map((r: any) => ({
+    id: r.id,
+    printerName: r.printer_name,
+    previousStatus: r.previous_status || undefined,
+    status: r.status,
+    connectionStatus: r.connection_status,
+    paperStatus: r.paper_status,
+    tonerStatus: r.toner_status,
+    coverStatus: r.cover_status,
+    errorMessage: r.error_message || undefined,
+    createdAt: Number(r.created_at),
+  }));
 }
 
 function toLocalParts(ts: number, tzOffsetMinutes: number) {

@@ -7,21 +7,18 @@ import { KioskCard } from "../components/KioskCard";
 import { StatusRing } from "../components/StatusRing";
 import { UpiQrCard } from "../components/UpiQrCard";
 import { PrinterAlertModal } from "../components/PrinterAlertModal";
+import { usePrinterMonitor } from "../hooks/usePrinterMonitor";
 import {
   createSession,
   deleteSession,
   getFilePreviewUrl,
   getPrintStatus,
-  getPrinterInfo,
   getSession,
-  startPrint,
-  updatePrinterSupplies,
 } from "../services/api";
 import { KioskSession } from "../types";
 
 const POLL_MS = 2000;
 const PRINT_POLL_MS = 1000;
-const PRINTER_INFO_POLL_MS = 3000;
 const COLLECT_COUNTDOWN_SECONDS = 10;
 
 export function KioskDisplay() {
@@ -30,14 +27,7 @@ export function KioskDisplay() {
   const [mobileUrl, setMobileUrl] = useState("");
   const [qrImageDataUrl, setQrImageDataUrl] = useState("");
   const [countdown, setCountdown] = useState(COLLECT_COUNTDOWN_SECONDS);
-  const [printerInfo, setPrinterInfo] = useState<{
-    printerName: string;
-    paperEmpty: boolean;
-    lowInk: boolean;
-  }>({ printerName: "", paperEmpty: false, lowInk: false });
-  const [inkDismissed, setInkDismissed] = useState(false);
-  const [resolvingSupplies, setResolvingSupplies] = useState(false);
-  const prevLowInkRef = useRef(false);
+  const { printer, shouldShowModal, dismissWarning } = usePrinterMonitor();
   const sessionIdRef = useRef<string | null>(null);
   const resettingRef = useRef(false);
 
@@ -116,79 +106,16 @@ export function KioskDisplay() {
     return () => clearTimeout(t);
   }, [session?.stage, countdown, startNewSession]);
 
-  // Poll printer hardware/supply status (paper empty & low ink)
-  const fetchPrinterInfo = useCallback(async () => {
-    try {
-      const info = await getPrinterInfo();
-      const nextLowInk = !!info.lowInk;
-      if (nextLowInk && !prevLowInkRef.current) {
-        setInkDismissed(false);
-      }
-      prevLowInkRef.current = nextLowInk;
-      setPrinterInfo({
-        printerName: info.printerName,
-        paperEmpty: !!info.paperEmpty,
-        lowInk: nextLowInk,
-      });
-    } catch {
-      // ignore transient errors
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchPrinterInfo();
-    const timer = setInterval(fetchPrinterInfo, PRINTER_INFO_POLL_MS);
-    return () => clearInterval(timer);
-  }, [fetchPrinterInfo]);
-
-  const handleResolvePaper = async () => {
-    setResolvingSupplies(true);
-    try {
-      await updatePrinterSupplies({ paperEmpty: false });
-      await fetchPrinterInfo();
-      if (session?.id && session.printJob?.state === "PAPER_EMPTY") {
-        const updated = await startPrint(session.id);
-        setSession(updated);
-      }
-    } catch {
-      // ignore
-    } finally {
-      setResolvingSupplies(false);
-    }
-  };
-
-  const handleResolveInk = async () => {
-    setResolvingSupplies(true);
-    try {
-      await updatePrinterSupplies({ lowInk: false });
-      setInkDismissed(false);
-      await fetchPrinterInfo();
-      if (session?.id && session.printJob?.state === "OUT_OF_INK") {
-        const updated = await startPrint(session.id);
-        setSession(updated);
-      }
-    } catch {
-      // ignore
-    } finally {
-      setResolvingSupplies(false);
-    }
-  };
-
-  const isPaperEmpty = printerInfo.paperEmpty || session?.printJob?.state === "PAPER_EMPTY";
-  const isLowInk = (printerInfo.lowInk || session?.printJob?.state === "OUT_OF_INK") && !inkDismissed;
-
   const stage = session?.stage ?? "CREATED";
 
   return (
     <div className="kiosk-shell bg-gradient-to-b from-surface-alt to-white">
       <PrinterAlertModal
-        paperEmpty={isPaperEmpty}
-        lowInk={isLowInk}
-        printerName={printerInfo.printerName}
-        resolving={resolvingSupplies}
-        onResolvePaper={handleResolvePaper}
-        onResolveInk={handleResolveInk}
-        onDismissInk={() => setInkDismissed(true)}
+        status={printer.status}
+        open={shouldShowModal}
+        printerName={printer.printerName}
+        errorMessage={printer.errorMessage}
+        onDismissWarning={dismissWarning}
       />
 
       <div className="absolute top-10 left-10">

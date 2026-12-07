@@ -138,8 +138,69 @@ export interface PrintoutRecord {
   orderId?: string;
   paymentStatus: string;
   printStatus: string;
+  errorReason?: string;
+  resolutionNote?: string;
   createdAt: number;
+  updatedAt?: number;
   completedAt?: number;
+}
+
+export type PrinterHealthStatus =
+  | "READY"
+  | "TONER_LOW"
+  | "PAPER_EMPTY"
+  | "TONER_EMPTY"
+  | "PAPER_JAM"
+  | "COVER_OPEN"
+  | "PRINTER_DISCONNECTED"
+  | "PRINTER_ERROR"
+  | "UNKNOWN";
+
+export interface PrinterHealthSnapshot {
+  status: PrinterHealthStatus;
+  severity: "green" | "yellow" | "red" | "grey";
+  isCritical: boolean;
+  canAcceptPrintJobs: boolean;
+  printerName: string;
+  model: string;
+  portName: string;
+  connectionStatus: "CONNECTED" | "DISCONNECTED" | "UNKNOWN";
+  paperStatus: "OK" | "EMPTY" | "JAM" | "UNKNOWN";
+  tonerStatus: "OK" | "LOW" | "EMPTY" | "UNKNOWN";
+  coverStatus: "OK" | "OPEN" | "UNKNOWN";
+  tonerSupportNote: string;
+  errorMessage: string | null;
+  lastSuccessfulCommunication: number | null;
+  lastCheckedAt: number;
+  activeSpoolerJobs: number;
+  availablePrinters: string[];
+  capabilities: {
+    usbLptStatus: boolean;
+    usb1284Id: boolean;
+    pnpPresence: boolean;
+    spoolerQueue: boolean;
+    idleTonerTelemetry: boolean;
+  };
+}
+
+export interface PrinterStatusLog {
+  id: string;
+  printerName: string;
+  previousStatus?: string;
+  status: string;
+  connectionStatus: string;
+  paperStatus: string;
+  tonerStatus: string;
+  coverStatus: string;
+  errorMessage?: string;
+  createdAt: number;
+}
+
+export interface AdminPrinterHealthResponse {
+  printer: PrinterHealthSnapshot;
+  pendingOrdersCount: number;
+  pendingOrders: PrintoutRecord[];
+  recentLogs: PrinterStatusLog[];
 }
 
 export interface PrintoutBucketSummary {

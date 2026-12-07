@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Loader2, IndianRupee, XCircle, RotateCcw, X, CheckCircle2, ShieldCheck } from "lucide-react";
+import axios from "axios";
 import { Logo } from "../components/Logo";
 import { BigButton } from "../components/BigButton";
 import { StatusRing } from "../components/StatusRing";
 import { UpiQrCard } from "../components/UpiQrCard";
+import { PrinterAlertModal } from "../components/PrinterAlertModal";
+import { usePrinterMonitor } from "../hooks/usePrinterMonitor";
 import {
   apiErrorMessage,
   createPayment,
@@ -22,10 +25,11 @@ export function PaymentScreen() {
 
   const [payment, setPayment] = useState<PaymentInfo | null>(null);
   const [devMode, setDevMode] = useState(true);
-  const [phase, setPhase] = useState<"LOADING" | "WAITING" | "SUCCESS" | "FAILED" | "ERROR">("LOADING");
+  const [phase, setPhase] = useState<"LOADING" | "WAITING" | "SUCCESS" | "PAID_WAITING" | "FAILED" | "ERROR">("LOADING");
   const [error, setError] = useState<string | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(0);
   const startingPrintRef = useRef(false);
+  const { printer, shouldShowModal, dismissWarning } = usePrinterMonitor();
 
   const beginPayment = useCallback(
     async (isRetry: boolean) => {
@@ -69,8 +73,18 @@ export function PaymentScreen() {
         if (status === "PAID" && !startingPrintRef.current) {
           startingPrintRef.current = true;
           setPhase("SUCCESS");
-          await startPrint(sessionId);
-          navigate(`/printing/${sessionId}`);
+          try {
+            await startPrint(sessionId);
+            navigate(`/printing/${sessionId}`);
+          } catch (printErr) {
+            if (axios.isAxiosError(printErr) && printErr.response?.status === 503) {
+              setPhase("PAID_WAITING");
+              startingPrintRef.current = false;
+            } else {
+              setError(apiErrorMessage(printErr, "Could not start print job. Your payment is saved."));
+              setPhase("ERROR");
+            }
+          }
         } else if (status === "FAILED" || status === "TIMED_OUT") {
           setPhase("FAILED");
         }
@@ -129,6 +143,40 @@ export function PaymentScreen() {
             Cancel
           </BigButton>
         </div>
+      </div>
+    );
+  }
+
+  // Auto-resume paid-but-unspooled order once printer recovers to READY
+  useEffect(() => {
+    if (phase !== "PAID_WAITING" || !sessionId || !printer.canAcceptPrintJobs || startingPrintRef.current) return;
+    startingPrintRef.current = true;
+    setPhase("SUCCESS");
+    startPrint(sessionId)
+      .then(() => navigate(`/printing/${sessionId}`))
+      .catch(() => {
+        startingPrintRef.current = false;
+        setPhase("PAID_WAITING");
+      });
+  }, [phase, sessionId, printer.canAcceptPrintJobs, navigate]);
+
+  if (phase === "PAID_WAITING") {
+    return (
+      <div className="mobile-shell items-center justify-center text-center px-6 gap-4">
+        <PrinterAlertModal
+          status={printer.status}
+          open={shouldShowModal}
+          printerName={printer.printerName}
+          errorMessage={printer.errorMessage}
+          onDismissWarning={dismissWarning}
+        />
+        <div className="w-20 h-20 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center">
+          <Loader2 className="animate-spin" size={38} />
+        </div>
+        <h1 className="font-display text-2xl font-extrabold text-ink">Payment Received!</h1>
+        <p className="text-muted text-sm max-w-sm">
+          Your payment is safely recorded. Printing is paused while the printer recovers ({printer.errorMessage || printer.status}).
+        </p>
       </div>
     );
   }
@@ -197,6 +245,14 @@ export function PaymentScreen() {
       <button onClick={handleCancel} className="mt-6 text-sm text-muted underline">
         Cancel and return home
       </button>
+
+      <PrinterAlertModal
+        status={printer.status}
+        open={shouldShowModal}
+        printerName={printer.printerName}
+        errorMessage={printer.errorMessage}
+        onDismissWarning={dismissWarning}
+      />
     </div>
   );
 }

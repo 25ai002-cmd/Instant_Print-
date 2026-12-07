@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
+  AlertTriangle,
   ArrowLeft,
   Calendar,
   CalendarDays,
@@ -12,12 +13,21 @@ import {
   IndianRupee,
   Printer,
   RefreshCw,
+  RotateCcw,
   Search,
   TrendingUp,
+  Wifi,
+  WifiOff,
 } from "lucide-react";
 import { Logo } from "../components/Logo";
-import { apiErrorMessage, getPrintoutsAnalytics } from "../services/api";
-import { PrintoutBreakdownRow, PrintoutsAnalyticsResponse } from "../types";
+import {
+  apiErrorMessage,
+  getAdminPrinterHealth,
+  getPrintoutsAnalytics,
+  reconcileAdminOrder,
+  retryAdminOrder,
+} from "../services/api";
+import { AdminPrinterHealthResponse, PrintoutBreakdownRow, PrintoutsAnalyticsResponse } from "../types";
 
 type BreakdownTab = "daily" | "weekly" | "monthly" | "yearly";
 
@@ -58,6 +68,18 @@ export function PrintoutsDashboard() {
   const [activeTab, setActiveTab] = useState<BreakdownTab>("daily");
   const [searchQuery, setSearchQuery] = useState("");
   const [dateFilter, setDateFilter] = useState("");
+  const [printerHealth, setPrinterHealth] = useState<AdminPrinterHealthResponse | null>(null);
+  const [actionBusyId, setActionBusyId] = useState<string | null>(null);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
+
+  const fetchPrinterHealth = useCallback(async () => {
+    try {
+      const health = await getAdminPrinterHealth();
+      setPrinterHealth(health);
+    } catch {
+      // non-fatal if admin endpoint is restricted or temporarily unavailable
+    }
+  }, []);
 
   const fetchAnalytics = useCallback(async (isRefresh = false) => {
     try {
@@ -76,7 +98,38 @@ export function PrintoutsDashboard() {
 
   useEffect(() => {
     fetchAnalytics(false);
-  }, [fetchAnalytics]);
+    fetchPrinterHealth();
+    const t = setInterval(fetchPrinterHealth, 4000);
+    return () => clearInterval(t);
+  }, [fetchAnalytics, fetchPrinterHealth]);
+
+  const handleAdminRetry = async (sessionId: string) => {
+    setActionBusyId(sessionId);
+    setActionMsg(null);
+    try {
+      await retryAdminOrder(sessionId);
+      setActionMsg("Print job safely re-sent once.");
+      await Promise.all([fetchPrinterHealth(), fetchAnalytics(true)]);
+    } catch (err) {
+      setActionMsg(apiErrorMessage(err, "Retry failed."));
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleAdminReconcile = async (sessionId: string, action: "COMPLETE" | "REFUND") => {
+    setActionBusyId(sessionId);
+    setActionMsg(null);
+    try {
+      await reconcileAdminOrder(sessionId, action);
+      setActionMsg(action === "COMPLETE" ? "Order marked as completed." : "Order marked as refunded.");
+      await Promise.all([fetchPrinterHealth(), fetchAnalytics(true)]);
+    } catch (err) {
+      setActionMsg(apiErrorMessage(err, "Reconciliation failed."));
+    } finally {
+      setActionBusyId(null);
+    }
+  };
 
   const activeRows: PrintoutBreakdownRow[] = useMemo(() => {
     if (!data) return [];
@@ -243,6 +296,172 @@ export function PrintoutsDashboard() {
       </header>
 
       <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
+        {/* Printer Health & Recovery Section */}
+        {printerHealth && (
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+              <div className="flex items-center gap-3">
+                <div
+                  className={`flex h-10 w-10 items-center justify-center rounded-xl border ${
+                    printerHealth.printer.severity === "green"
+                      ? "bg-emerald-50 text-emerald-600 border-emerald-200"
+                      : printerHealth.printer.severity === "yellow"
+                      ? "bg-amber-50 text-amber-600 border-amber-200"
+                      : printerHealth.printer.severity === "red"
+                      ? "bg-red-50 text-red-600 border-red-200"
+                      : "bg-slate-100 text-slate-600 border-slate-200"
+                  }`}
+                >
+                  <Printer className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">Brother Printer Health</h2>
+                  <p className="text-xs text-slate-500">
+                    {printerHealth.printer.model} ({printerHealth.printer.printerName} • {printerHealth.printer.portName})
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold ${
+                    printerHealth.printer.severity === "green"
+                      ? "bg-emerald-100 text-emerald-800"
+                      : printerHealth.printer.severity === "yellow"
+                      ? "bg-amber-100 text-amber-800"
+                      : printerHealth.printer.severity === "red"
+                      ? "bg-red-100 text-red-800"
+                      : "bg-slate-200 text-slate-700"
+                  }`}
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      printerHealth.printer.severity === "green"
+                        ? "bg-emerald-600"
+                        : printerHealth.printer.severity === "yellow"
+                        ? "bg-amber-500"
+                        : printerHealth.printer.severity === "red"
+                        ? "bg-red-600"
+                        : "bg-slate-500"
+                    }`}
+                  />
+                  {printerHealth.printer.status}
+                </span>
+              </div>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+              <div className="rounded-xl border border-slate-100 bg-slate-50 p-3">
+                <p className="text-[11px] font-semibold uppercase text-slate-400">Connection</p>
+                <p className="mt-1 flex items-center gap-1.5 text-sm font-bold text-slate-800">
+                  {printerHealth.printer.connectionStatus === "CONNECTED" ? (
+                    <Wifi className="h-4 w-4 text-emerald-600" />
+                  ) : (
+                    <WifiOff className="h-4 w-4 text-slate-500" />
+                  )}
+                  {printerHealth.printer.connectionStatus}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-100 bg-slate-50 p-3">
+                <p className="text-[11px] font-semibold uppercase text-slate-400">Paper Status</p>
+                <p className="mt-1 text-sm font-bold text-slate-800">{printerHealth.printer.paperStatus}</p>
+              </div>
+              <div className="rounded-xl border border-slate-100 bg-slate-50 p-3">
+                <p className="text-[11px] font-semibold uppercase text-slate-400">Toner Status</p>
+                <p className="mt-1 text-sm font-bold text-slate-800" title={printerHealth.printer.tonerSupportNote}>
+                  {printerHealth.printer.tonerStatus}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-100 bg-slate-50 p-3">
+                <p className="text-[11px] font-semibold uppercase text-slate-400">Cover Status</p>
+                <p className="mt-1 text-sm font-bold text-slate-800">{printerHealth.printer.coverStatus}</p>
+              </div>
+              <div className="rounded-xl border border-slate-100 bg-slate-50 p-3">
+                <p className="text-[11px] font-semibold uppercase text-slate-400">Pending Print Jobs</p>
+                <p className="mt-1 text-sm font-bold text-slate-800">
+                  {printerHealth.pendingOrdersCount + printerHealth.printer.activeSpoolerJobs}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-100 bg-slate-50 p-3">
+                <p className="text-[11px] font-semibold uppercase text-slate-400">Last Comm</p>
+                <p className="mt-1 text-xs font-semibold text-slate-700">
+                  {printerHealth.printer.lastSuccessfulCommunication
+                    ? new Date(printerHealth.printer.lastSuccessfulCommunication).toLocaleTimeString("en-IN")
+                    : "Never"}
+                </p>
+              </div>
+            </div>
+
+            {printerHealth.printer.errorMessage && (
+              <div className="mt-3 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />
+                <span>{printerHealth.printer.errorMessage}</span>
+              </div>
+            )}
+
+            <p className="mt-2.5 text-[11px] text-slate-500">{printerHealth.printer.tonerSupportNote}</p>
+
+            {actionMsg && (
+              <div className="mt-3 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-800">
+                {actionMsg}
+              </div>
+            )}
+
+            {printerHealth.pendingOrders.length > 0 && (
+              <div className="mt-4 border-t border-slate-100 pt-4">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                  Paid Orders Needing Recovery / Reconciliation ({printerHealth.pendingOrders.length})
+                </h3>
+                <div className="mt-2 space-y-2">
+                  {printerHealth.pendingOrders.map((ord) => (
+                    <div
+                      key={ord.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/50 p-3 text-xs"
+                    >
+                      <div>
+                        <p className="font-bold text-slate-900">
+                          {ord.fileName} • {formatINR(ord.amount)}
+                        </p>
+                        <p className="text-slate-600">
+                          Status: <span className="font-semibold">{ord.printStatus}</span>
+                          {ord.errorReason ? ` — ${ord.errorReason}` : ""}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={!printerHealth.printer.canAcceptPrintJobs || actionBusyId === ord.sessionId}
+                          onClick={() => handleAdminRetry(ord.sessionId)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700 disabled:opacity-40"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Retry Once
+                        </button>
+                        <button
+                          type="button"
+                          disabled={actionBusyId === ord.sessionId}
+                          onClick={() => handleAdminReconcile(ord.sessionId, "COMPLETE")}
+                          className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+                        >
+                          Mark Completed
+                        </button>
+                        <button
+                          type="button"
+                          disabled={actionBusyId === ord.sessionId}
+                          onClick={() => handleAdminReconcile(ord.sessionId, "REFUND")}
+                          className="rounded-lg border border-red-200 bg-white px-3 py-1.5 font-semibold text-red-700 hover:bg-red-50 disabled:opacity-40"
+                        >
+                          Mark Refunded
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
         {loading && !data ? (
           <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white py-20 shadow-sm">
             <RefreshCw className="h-8 w-8 animate-spin text-blue-600" />
