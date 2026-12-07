@@ -9,7 +9,8 @@ import {
 } from "./database";
 
 const SESSION_TTL_MS = 60 * 60 * 1000; // 60 minutes TTL for active sessions
-const CLEANUP_INTERVAL_MS = 30 * 1000;
+const AWAITING_UPLOAD_TIMEOUT_MS = 45 * 1000; // 45s timeout if user scans QR but doesn't upload
+const CLEANUP_INTERVAL_MS = 5 * 1000;
 
 class SessionManager {
   private sessions = new Map<string, KioskSession>();
@@ -138,7 +139,9 @@ class SessionManager {
   private reapExpired(): void {
     const now = Date.now();
     for (const [id, session] of this.sessions) {
-      if (session.expiresAt < now) {
+      const uploadTimedOut =
+        session.stage === "AWAITING_UPLOAD" && now - session.updatedAt >= AWAITING_UPLOAD_TIMEOUT_MS;
+      if (session.expiresAt < now || uploadTimedOut) {
         this.sessions.delete(id);
       }
     }

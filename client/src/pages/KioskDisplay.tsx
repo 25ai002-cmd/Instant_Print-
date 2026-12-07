@@ -90,6 +90,20 @@ export function KioskDisplay() {
     return () => clearInterval(timer);
   }, [session?.stage]);
 
+  // Break session if user scans QR (AWAITING_UPLOAD) and does not upload within 45 seconds
+  useEffect(() => {
+    if (session?.stage !== "AWAITING_UPLOAD") return;
+    const id = sessionIdRef.current;
+    if (!id) return;
+    const timer = setTimeout(async () => {
+      if (resettingRef.current) return;
+      resettingRef.current = true;
+      await deleteSession(id).catch(() => undefined);
+      startNewSession();
+    }, 45_000);
+    return () => clearTimeout(timer);
+  }, [session?.stage, session?.id, startNewSession]);
+
   // On completion, countdown then reset
   useEffect(() => {
     if (session?.stage !== "COMPLETED") return;

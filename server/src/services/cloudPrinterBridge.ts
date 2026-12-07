@@ -3,6 +3,7 @@ import https from "https";
 import fs from "fs";
 import path from "path";
 import { realBrotherPrinterDriver } from "./realPrinterDriver";
+import { printerMonitor } from "./printerMonitor";
 import { UPLOAD_DIR } from "../middleware/upload";
 
 const RENDER_CLOUD_URL =
@@ -51,6 +52,16 @@ export function startCloudPrinterBridge(remoteCloudUrl = RENDER_CLOUD_URL) {
   setInterval(() => {
     pollAndPrintRemoteJobs(remoteCloudUrl);
   }, POLL_INTERVAL_MS);
+
+  // Sync real-time Brother hardware status to Netlify cloud
+  const pushStatus = () => {
+    const snap = printerMonitor.getLatestSnapshot();
+    const { raw: _raw, ...publicSnap } = snap;
+    postJsonRemote(`${remoteCloudUrl.replace(/\/+$/, "")}/api/printer-status`, publicSnap);
+  };
+  pushStatus();
+  printerMonitor.on("statusChange", pushStatus);
+  setInterval(pushStatus, 4000).unref();
 }
 
 function pollAndPrintRemoteJobs(remoteCloudUrl: string) {
@@ -181,17 +192,11 @@ function syncJobStatusToCloud(remoteCloudUrl: string, sessionId: string) {
   activeSyncTimers.set(sessionId, timer);
 }
 
-function markSpooledRemote(
-  remoteCloudUrl: string,
-  sessionId: string,
-  printJob?: any,
-  paperEmpty?: boolean,
-  lowInk?: boolean
-) {
+function postJsonRemote(targetUrl: string, payload: unknown) {
   try {
-    const u = new URL(`${remoteCloudUrl}/api/mark-spooled`);
+    const u = new URL(targetUrl);
     const client = u.protocol === "https:" ? https : http;
-    const data = JSON.stringify({ sessionId, printJob, paperEmpty, lowInk });
+    const data = JSON.stringify(payload);
     const req = client.request(u, {
       method: "POST",
       headers: {
@@ -205,4 +210,19 @@ function markSpooledRemote(
   } catch {
     // transient
   }
+}
+
+function markSpooledRemote(
+  remoteCloudUrl: string,
+  sessionId: string,
+  printJob?: any,
+  paperEmpty?: boolean,
+  lowInk?: boolean
+) {
+  postJsonRemote(`${remoteCloudUrl.replace(/\/+$/, "")}/api/mark-spooled`, {
+    sessionId,
+    printJob,
+    paperEmpty,
+    lowInk,
+  });
 }

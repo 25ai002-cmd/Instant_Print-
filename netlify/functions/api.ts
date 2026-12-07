@@ -95,6 +95,7 @@ interface KioskSession {
 }
 
 const SESSION_TTL_MS = 60 * 60 * 1000;
+const AWAITING_UPLOAD_TIMEOUT_MS = 45 * 1000;
 const PAYMENT_WINDOW_MS = 3 * 60 * 1000;
 const MAX_UPLOAD_BYTES = 4.5 * 1024 * 1024; // Netlify Function body limit safe cap
 
@@ -102,6 +103,7 @@ const SESSIONS_STORE = "printatm-sessions";
 const FILES_STORE = "printatm-files";
 const CODES_STORE = "printatm-codes";
 const PRINTOUTS_STORE = "printatm-printouts";
+const PRINTER_STORE = "printatm-printer-status";
 
 interface PrintoutRecord {
   id: string;
@@ -604,8 +606,13 @@ export default async (req: Request, _context: Context): Promise<Response> => {
     // GET /session/:id
     const sessionGetMatch = route.match(/^\/session\/([^/]+)$/);
     if (req.method === "GET" && sessionGetMatch) {
-      const session = await getSession(sessionGetMatch[1]);
+      const id = sessionGetMatch[1];
+      const session = await getSession(id);
       if (!session) return errorResponse("Session not found or has expired", 404);
+      if (session.stage === "AWAITING_UPLOAD" && Date.now() - session.updatedAt >= AWAITING_UPLOAD_TIMEOUT_MS) {
+        await blobStore(SESSIONS_STORE).delete(id);
+        return errorResponse("Session timed out waiting for upload", 404);
+      }
       return jsonResponse(session);
     }
 
@@ -801,6 +808,29 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       }
       if (!session.price) return errorResponse("Missing price breakdown", 400);
 
+      // Block printing if local printer bridge reported PAPER_EMPTY or PRINTER_DISCONNECTED
+      try {
+        const latestPrinter = (await blobStore(PRINTER_STORE).get("latest", { type: "json" })) as any;
+        if (latestPrinter) {
+          const isStale = Date.now() - (latestPrinter.bridgeSyncedAt || 0) > 20_000;
+          const effectiveStatus = isStale ? "PRINTER_DISCONNECTED" : latestPrinter.status;
+          if (effectiveStatus === "PAPER_EMPTY" || effectiveStatus === "PRINTER_DISCONNECTED") {
+            return jsonResponse(
+              {
+                error: {
+                  message: latestPrinter.errorMessage || "Printer is currently unavailable. Your payment is safe.",
+                  code: "PRINTER_UNAVAILABLE",
+                  printerStatus: effectiveStatus,
+                },
+              },
+              503
+            );
+          }
+        }
+      } catch {
+        // ignore blob read errors
+      }
+
       const totalPages = Math.max(1, session.price.bwPages + session.price.colorPages);
       const estSeconds = Math.max(8, Math.ceil(6 + totalPages * 3));
       const printJob: PrintJobInfo = {
@@ -941,6 +971,78 @@ export default async (req: Request, _context: Context): Promise<Response> => {
         }
       }
       return jsonResponse({ success: true });
+    }
+
+    // Real-time printer status endpoints (synced from local kiosk bridge)
+    if (req.method === "POST" && route === "/printer-status") {
+      const body = (await req.json()) as Record<string, any>;
+      await blobStore(PRINTER_STORE).setJSON("latest", {
+        ...body,
+        bridgeSyncedAt: Date.now(),
+      });
+      return jsonResponse({ success: true });
+    }
+
+    if (req.method === "GET" && route === "/printer-status") {
+      try {
+        const latest = (await blobStore(PRINTER_STORE).get("latest", { type: "json" })) as Record<string, any> | null;
+        if (!latest || Date.now() - (latest.bridgeSyncedAt || 0) > 20_000) {
+          return jsonResponse({
+            status: "PRINTER_DISCONNECTED",
+            severity: "grey",
+            isCritical: true,
+            canAcceptPrintJobs: false,
+            printerName: latest?.printerName || "Brother DCP-L2530DW series",
+            model: latest?.model || "Brother DCP-L2531DW",
+            portName: latest?.portName || "USB001",
+            connectionStatus: "DISCONNECTED",
+            paperStatus: "UNKNOWN",
+            tonerStatus: "UNKNOWN",
+            coverStatus: "UNKNOWN",
+            tonerSupportNote: "",
+            errorMessage: "Local kiosk printer bridge is not connected.",
+            lastSuccessfulCommunication: latest?.lastSuccessfulCommunication || null,
+            lastCheckedAt: Date.now(),
+            activeSpoolerJobs: 0,
+            availablePrinters: latest?.availablePrinters || [],
+            capabilities: latest?.capabilities || {
+              usbLptStatus: false,
+              usb1284Id: false,
+              pnpPresence: false,
+              spoolerQueue: false,
+              idleTonerTelemetry: false,
+            },
+          });
+        }
+        return jsonResponse(latest);
+      } catch {
+        return jsonResponse({
+          status: "UNKNOWN",
+          severity: "grey",
+          isCritical: false,
+          canAcceptPrintJobs: true,
+          printerName: "Brother DCP-L2530DW series",
+          model: "Brother DCP-L2531DW",
+          portName: "USB001",
+          connectionStatus: "UNKNOWN",
+          paperStatus: "UNKNOWN",
+          tonerStatus: "UNKNOWN",
+          coverStatus: "UNKNOWN",
+          tonerSupportNote: "",
+          errorMessage: null,
+          lastSuccessfulCommunication: null,
+          lastCheckedAt: Date.now(),
+          activeSpoolerJobs: 0,
+          availablePrinters: [],
+          capabilities: {
+            usbLptStatus: false,
+            usb1284Id: false,
+            pnpPresence: false,
+            spoolerQueue: false,
+            idleTonerTelemetry: false,
+          },
+        });
+      }
     }
 
     // Printer info endpoints (cloud mode)

@@ -205,6 +205,34 @@ namespace PrintATM.HardwareProbe
                     {
                         usbErrorCode = Marshal.GetLastWin32Error();
                     }
+
+                    // Query PJL INFO STATUS on the same handle when idle
+                    byte[] cmd = Encoding.ASCII.GetBytes("\x1B%-12345X@PJL\r\n@PJL INFO STATUS\r\n\x1B%-12345X\r\n");
+                    uint written = 0;
+                    if (WriteFile(handle, cmd, (uint)cmd.Length, out written, IntPtr.Zero))
+                    {
+                        for (int attempt = 0; attempt < 5; attempt++)
+                        {
+                            Thread.Sleep(150);
+                            byte[] rbuf = new byte[2048];
+                            uint pjlRead = 0;
+                            if (ReadFile(handle, rbuf, (uint)rbuf.Length, out pjlRead, IntPtr.Zero) && pjlRead > 0)
+                            {
+                                string resp = Encoding.ASCII.GetString(rbuf, 0, (int)pjlRead);
+                                foreach (string rawLine in resp.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                                {
+                                    string line = rawLine.Trim();
+                                    if (line.StartsWith("CODE=", StringComparison.OrdinalIgnoreCase))
+                                        pjlCode = line.Substring(5).Trim();
+                                    else if (line.StartsWith("DISPLAY=", StringComparison.OrdinalIgnoreCase))
+                                        pjlDisplay = line.Substring(8).Trim().Trim('"');
+                                    else if (line.StartsWith("ONLINE=", StringComparison.OrdinalIgnoreCase))
+                                        pjlOnline = line.Substring(7).Trim();
+                                }
+                                if (!string.IsNullOrEmpty(pjlDisplay) || !string.IsNullOrEmpty(pjlCode)) break;
+                            }
+                        }
+                    }
                 }
                 finally
                 {
@@ -349,49 +377,6 @@ namespace PrintATM.HardwareProbe
                 }
             }
             catch { }
-
-            // 4. Query PJL INFO STATUS over USBPRINT when spooler queue is idle (reads live LCD DISPLAY & CODE)
-            if (usbOpenOk && !string.IsNullOrEmpty(matchedUsbPath) && numberOfJobs == 0 && !isPrinting)
-            {
-                IntPtr pjlHandle = CreateFile(matchedUsbPath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
-                if (pjlHandle != new IntPtr(-1))
-                {
-                    try
-                    {
-                        byte[] cmd = Encoding.ASCII.GetBytes("\x1B%-12345X@PJL\r\n@PJL INFO STATUS\r\n\x1B%-12345X\r\n");
-                        uint written = 0;
-                        if (WriteFile(pjlHandle, cmd, (uint)cmd.Length, out written, IntPtr.Zero))
-                        {
-                            for (int attempt = 0; attempt < 4; attempt++)
-                            {
-                                Thread.Sleep(150);
-                                byte[] rbuf = new byte[2048];
-                                uint read = 0;
-                                if (ReadFile(pjlHandle, rbuf, (uint)rbuf.Length, out read, IntPtr.Zero) && read > 0)
-                                {
-                                    string resp = Encoding.ASCII.GetString(rbuf, 0, (int)read);
-                                    foreach (string rawLine in resp.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
-                                    {
-                                        string line = rawLine.Trim();
-                                        if (line.StartsWith("CODE=", StringComparison.OrdinalIgnoreCase))
-                                            pjlCode = line.Substring(5).Trim();
-                                        else if (line.StartsWith("DISPLAY=", StringComparison.OrdinalIgnoreCase))
-                                            pjlDisplay = line.Substring(8).Trim().Trim('"');
-                                        else if (line.StartsWith("ONLINE=", StringComparison.OrdinalIgnoreCase))
-                                            pjlOnline = line.Substring(7).Trim();
-                                    }
-                                    if (!string.IsNullOrEmpty(pjlDisplay) || !string.IsNullOrEmpty(pjlCode)) break;
-                                }
-                            }
-                        }
-                    }
-                    catch { }
-                    finally
-                    {
-                        CloseHandle(pjlHandle);
-                    }
-                }
-            }
 
             var outJson = new StringBuilder();
             outJson.Append("{");
