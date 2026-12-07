@@ -4,6 +4,7 @@ using System.Management;
 using System.Printing;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using Microsoft.Win32;
 
 namespace PrintATM.HardwareProbe
@@ -37,6 +38,22 @@ namespace PrintATM.HardwareProbe
             byte[] lpOutBuffer,
             uint nOutBufferSize,
             out uint lpBytesReturned,
+            IntPtr lpOverlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool WriteFile(
+            IntPtr hFile,
+            byte[] lpBuffer,
+            uint nNumberOfBytesToWrite,
+            out uint lpNumberOfBytesWritten,
+            IntPtr lpOverlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool ReadFile(
+            IntPtr hFile,
+            byte[] lpBuffer,
+            uint nNumberOfBytesToRead,
+            out uint lpNumberOfBytesRead,
             IntPtr lpOverlapped);
 
         [DllImport("kernel32.dll", SetLastError = true)]
@@ -139,7 +156,11 @@ namespace PrintATM.HardwareProbe
             bool lptSelect = false;
             bool lptNotError = true;
             string ieee1284Id = "";
+            string pjlCode = "";
+            string pjlDisplay = "";
+            string pjlOnline = "";
             int usbErrorCode = 0;
+            string matchedUsbPath = "";
 
             foreach (string path in FindUsbPrintDevicePaths())
             {
@@ -161,6 +182,7 @@ namespace PrintATM.HardwareProbe
                 }
 
                 usbOpenOk = true;
+                matchedUsbPath = path;
                 try
                 {
                     byte[] idBuf = new byte[1024];
@@ -328,6 +350,49 @@ namespace PrintATM.HardwareProbe
             }
             catch { }
 
+            // 4. Query PJL INFO STATUS over USBPRINT when spooler queue is idle (reads live LCD DISPLAY & CODE)
+            if (usbOpenOk && !string.IsNullOrEmpty(matchedUsbPath) && numberOfJobs == 0 && !isPrinting)
+            {
+                IntPtr pjlHandle = CreateFile(matchedUsbPath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+                if (pjlHandle != new IntPtr(-1))
+                {
+                    try
+                    {
+                        byte[] cmd = Encoding.ASCII.GetBytes("\x1B%-12345X@PJL\r\n@PJL INFO STATUS\r\n\x1B%-12345X\r\n");
+                        uint written = 0;
+                        if (WriteFile(pjlHandle, cmd, (uint)cmd.Length, out written, IntPtr.Zero))
+                        {
+                            for (int attempt = 0; attempt < 4; attempt++)
+                            {
+                                Thread.Sleep(150);
+                                byte[] rbuf = new byte[2048];
+                                uint read = 0;
+                                if (ReadFile(pjlHandle, rbuf, (uint)rbuf.Length, out read, IntPtr.Zero) && read > 0)
+                                {
+                                    string resp = Encoding.ASCII.GetString(rbuf, 0, (int)read);
+                                    foreach (string rawLine in resp.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                                    {
+                                        string line = rawLine.Trim();
+                                        if (line.StartsWith("CODE=", StringComparison.OrdinalIgnoreCase))
+                                            pjlCode = line.Substring(5).Trim();
+                                        else if (line.StartsWith("DISPLAY=", StringComparison.OrdinalIgnoreCase))
+                                            pjlDisplay = line.Substring(8).Trim().Trim('"');
+                                        else if (line.StartsWith("ONLINE=", StringComparison.OrdinalIgnoreCase))
+                                            pjlOnline = line.Substring(7).Trim();
+                                    }
+                                    if (!string.IsNullOrEmpty(pjlDisplay) || !string.IsNullOrEmpty(pjlCode)) break;
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        CloseHandle(pjlHandle);
+                    }
+                }
+            }
+
             var outJson = new StringBuilder();
             outJson.Append("{");
             outJson.AppendFormat("\"matchedPrinter\":{0},", EscapeJson(matchedPrinter));
@@ -345,6 +410,9 @@ namespace PrintATM.HardwareProbe
             outJson.AppendFormat("\"lptSelect\":{0},", lptSelect ? "true" : "false");
             outJson.AppendFormat("\"lptNotError\":{0},", lptNotError ? "true" : "false");
             outJson.AppendFormat("\"ieee1284Id\":{0},", EscapeJson(ieee1284Id));
+            outJson.AppendFormat("\"pjlCode\":{0},", EscapeJson(pjlCode));
+            outJson.AppendFormat("\"pjlDisplay\":{0},", EscapeJson(pjlDisplay));
+            outJson.AppendFormat("\"pjlOnline\":{0},", EscapeJson(pjlOnline));
             outJson.AppendFormat("\"spoolerFound\":{0},", spoolerFound ? "true" : "false");
             outJson.AppendFormat("\"isOffline\":{0},", isOffline ? "true" : "false");
             outJson.AppendFormat("\"isOutOfPaper\":{0},", isOutOfPaper ? "true" : "false");

@@ -32,6 +32,9 @@ export interface HardwareProbeRaw {
   lptSelect: boolean;
   lptNotError: boolean;
   ieee1284Id: string;
+  pjlCode?: string;
+  pjlDisplay?: string;
+  pjlOnline?: string;
   spoolerFound: boolean;
   isOffline: boolean;
   isOutOfPaper: boolean;
@@ -354,8 +357,19 @@ class PrinterMonitorService extends EventEmitter {
       this.lastSuccessfulCommunication = now;
     }
 
-    // Spooler + WMI + USB LPT hardware flags
+    const pjlDisp = (raw.pjlDisplay || "").toLowerCase();
+    const pjlPaperEmpty =
+      pjlDisp.includes("no paper") ||
+      pjlDisp.includes("load paper") ||
+      pjlDisp.includes("add paper") ||
+      pjlDisp.includes("paper empty") ||
+      pjlDisp.includes("no tray");
+    const pjlPaperJam = pjlDisp.includes("jam");
+    const pjlCoverOpen = pjlDisp.includes("cover");
+
+    // Spooler + WMI + USB LPT + PJL LCD hardware flags
     const paperEmpty =
+      pjlPaperEmpty ||
       raw.lptPaperEmpty ||
       raw.isOutOfPaper ||
       raw.hasPaperProblem ||
@@ -367,12 +381,14 @@ class PrinterMonitorService extends EventEmitter {
       (raw.wmiPrinterState & 0x40) !== 0;
 
     const paperJam =
+      pjlPaperJam ||
       raw.isPaperJammed ||
       jobJam ||
       raw.wmiExtendedErrorState === 8 ||
       (raw.wmiPrinterState & 0x08) !== 0;
 
     const coverOpen =
+      pjlCoverOpen ||
       raw.isDoorOpened ||
       jobCover ||
       raw.wmiExtendedErrorState === 7 ||
