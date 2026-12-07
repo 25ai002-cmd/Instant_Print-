@@ -3,9 +3,12 @@ import { sessionManager } from "../services/sessionManager";
 import { realBrotherPrinterDriver } from "../services/realPrinterDriver";
 import { printerMonitor } from "../services/printerMonitor";
 import {
+  deductTrayPaperCount,
   getPrintoutRecordById,
+  getTrayPaperCount,
   listPendingOrUncertainOrders,
   listPrinterStatusLogs,
+  setTrayPaperCount,
   updatePrintOrderStatus,
   upsertPrintoutRecord,
 } from "../services/database";
@@ -172,6 +175,28 @@ router.post(
     }
 
     const totalPhysicalPages = session.price.bwPages + session.price.colorPages;
+    const sidesDiv = session.options?.sides === "DOUBLE" ? 2 : 1;
+    const perSheetDiv = session.options?.pagesPerSheet || 1;
+    const sheetsNeeded = Math.max(1, Math.ceil(totalPhysicalPages / (sidesDiv * perSheetDiv)));
+    const trayPaperCount = await getTrayPaperCount();
+
+    if (sheetsNeeded > trayPaperCount) {
+      const waitingSession = sessionManager.update(session.id, {
+        stage: "ERROR",
+        errorMessage: `Only ${trayPaperCount} sheet(s) left in printer tray, but job needs ${sheetsNeeded} sheet(s).`,
+      });
+      await upsertPrintoutRecord(waitingSession, "PAID_WAITING", waitingSession.errorMessage);
+      res.status(503).json({
+        error: {
+          message: waitingSession.errorMessage,
+          code: "INSUFFICIENT_PAPER",
+          printerStatus: trayPaperCount <= 0 ? "PAPER_EMPTY" : snap.status,
+        },
+        session: waitingSession,
+      });
+      return;
+    }
+
     const filePath = session.file?.storedPath;
 
     await upsertPrintoutRecord(session, "SPOOLING");
@@ -179,6 +204,11 @@ router.post(
 
     const jobState = realBrotherPrinterDriver.getState(session.id);
     const wasSpooled = realBrotherPrinterDriver.wasSpooled(session.id);
+
+    if (wasSpooled) {
+      await deductTrayPaperCount(sheetsNeeded);
+      void printerMonitor.pollNow();
+    }
 
     const updated = sessionManager.update(session.id, {
       stage: "PRINTING",
@@ -263,6 +293,22 @@ router.get(
       pendingOrders,
       recentLogs: logs,
     });
+  })
+);
+
+router.post(
+  "/admin/printer/tray",
+  requireAdminAccess,
+  asyncHandler(async (req, res) => {
+    const { trayPaperCount } = req.body as { trayPaperCount: number };
+    const parsed = Number(trayPaperCount);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      res.status(400).json({ error: { message: "trayPaperCount must be a non-negative number" } });
+      return;
+    }
+    const updatedCount = await setTrayPaperCount(parsed);
+    const snapshot = await printerMonitor.pollNow();
+    res.json({ success: true, trayPaperCount: updatedCount, printer: snapshot });
   })
 );
 

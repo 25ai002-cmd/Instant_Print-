@@ -2,6 +2,7 @@ import { execFile } from "child_process";
 import { EventEmitter } from "events";
 import path from "path";
 import fs from "fs";
+import { getTrayPaperCount } from "./database";
 
 export type PrinterHealthStatus =
   | "READY"
@@ -82,6 +83,7 @@ export interface PrinterHealthSnapshot {
   lastSuccessfulCommunication: number | null;
   lastCheckedAt: number;
   activeSpoolerJobs: number;
+  trayPaperCount: number;
   availablePrinters: string[];
   capabilities: {
     usbLptStatus: boolean;
@@ -148,6 +150,7 @@ class PrinterMonitorService extends EventEmitter {
       lastSuccessfulCommunication: null,
       lastCheckedAt: 0,
       activeSpoolerJobs: 0,
+      trayPaperCount: 250,
       availablePrinters: [],
       capabilities: {
         usbLptStatus: false,
@@ -212,10 +215,11 @@ class PrinterMonitorService extends EventEmitter {
         const errorChanged = prev.errorMessage !== next.errorMessage;
         const jobsChanged = prev.activeSpoolerJobs !== next.activeSpoolerJobs;
         const connChanged = prev.connectionStatus !== next.connectionStatus;
+        const trayChanged = prev.trayPaperCount !== next.trayPaperCount;
 
         if (statusChanged || connChanged) {
           console.log(
-            `[PrinterMonitor] Status transition: ${prev.status} -> ${next.status} (conn=${next.connectionStatus}, paper=${next.paperStatus}, toner=${next.tonerStatus}, cover=${next.coverStatus}, jobs=${next.activeSpoolerJobs})`
+            `[PrinterMonitor] Status transition: ${prev.status} -> ${next.status} (conn=${next.connectionStatus}, paper=${next.paperStatus}, tray=${next.trayPaperCount}, jobs=${next.activeSpoolerJobs})`
           );
           if (this.onTransitionLogger && prev.lastCheckedAt > 0) {
             try {
@@ -226,7 +230,7 @@ class PrinterMonitorService extends EventEmitter {
           }
         }
 
-        if (statusChanged || errorChanged || jobsChanged || connChanged) {
+        if (statusChanged || errorChanged || jobsChanged || connChanged || trayChanged) {
           this.emit("statusChange", next);
         }
 
@@ -269,7 +273,7 @@ class PrinterMonitorService extends EventEmitter {
     }
 
     return new Promise((resolve) => {
-      execFile(exePath, [this.preferredPrinterHint], { timeout: 3500 }, (err, stdout) => {
+      execFile(exePath, [this.preferredPrinterHint], { timeout: 3500 }, async (err, stdout) => {
         if (err || !stdout) {
           resolve({
             ...this.latestSnapshot,
@@ -289,7 +293,8 @@ class PrinterMonitorService extends EventEmitter {
 
         try {
           const raw = JSON.parse(stdout.trim()) as HardwareProbeRaw;
-          resolve(this.evaluateRaw(raw, now));
+          const trayCount = await getTrayPaperCount().catch(() => 250);
+          resolve(this.evaluateRaw(raw, now, trayCount));
         } catch (parseErr: any) {
           resolve({
             ...this.latestSnapshot,
@@ -306,7 +311,7 @@ class PrinterMonitorService extends EventEmitter {
     });
   }
 
-  private evaluateRaw(raw: HardwareProbeRaw, now: number): PrinterHealthSnapshot {
+  private evaluateRaw(raw: HardwareProbeRaw, now: number, trayPaperCount: number): PrinterHealthSnapshot {
     const printerName = raw.matchedPrinter || this.latestSnapshot.printerName || "Brother DCP-L2530DW series";
     const model = parseModelFrom1284(raw.ieee1284Id || "", printerName);
     const portName = raw.portName || "USB001";
@@ -367,8 +372,9 @@ class PrinterMonitorService extends EventEmitter {
     const pjlPaperJam = pjlDisp.includes("jam");
     const pjlCoverOpen = pjlDisp.includes("cover");
 
-    // Spooler + WMI + USB LPT + PJL LCD hardware flags
+    // Spooler + WMI + USB LPT + PJL LCD + Tray Counter flags
     const paperEmpty =
+      trayPaperCount <= 0 ||
       pjlPaperEmpty ||
       raw.lptPaperEmpty ||
       raw.isOutOfPaper ||
@@ -516,6 +522,7 @@ class PrinterMonitorService extends EventEmitter {
       lastSuccessfulCommunication: this.lastSuccessfulCommunication,
       lastCheckedAt: now,
       activeSpoolerJobs,
+      trayPaperCount,
       availablePrinters: raw.availablePrinters || [],
       capabilities: {
         usbLptStatus: raw.lptOk,

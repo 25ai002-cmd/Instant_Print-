@@ -170,6 +170,11 @@ export async function selectAdminPrinter(printerName: string) {
   return data;
 }
 
+export async function updateAdminTrayPaperCount(trayPaperCount: number) {
+  const { data } = await client.post("/admin/printer/tray", { trayPaperCount });
+  return data as { success: boolean; trayPaperCount: number };
+}
+
 export async function retryAdminOrder(sessionId: string) {
   const { data } = await client.post(`/admin/orders/${sessionId}/retry`);
   return data;

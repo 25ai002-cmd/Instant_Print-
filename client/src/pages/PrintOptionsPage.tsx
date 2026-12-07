@@ -144,7 +144,7 @@ export function PrintOptionsPage() {
   }, [sessionId, file, options, pageRangeMode, customPageRange, selectedPages.length]);
 
   const handleContinue = async () => {
-    if (!sessionId || !price || isBlocked) return;
+    if (!sessionId || !price || isBlocked || insufficientTrayPaper) return;
     setSubmitting(true);
     navigate(`/payment/${sessionId}`);
   };
@@ -166,6 +166,13 @@ export function PrintOptionsPage() {
   }
 
   const pagesCount = pageRangeMode === "ALL" ? file.pageCount : selectedPages.length;
+  const totalLogicalPages = pagesCount * copies;
+  const sheetsNeeded = Math.max(
+    1,
+    Math.ceil(totalLogicalPages / ((sides === "DOUBLE" ? 2 : 1) * (pagesPerSheet || 1)))
+  );
+  const trayPaperCount = typeof printer.trayPaperCount === "number" ? printer.trayPaperCount : null;
+  const insufficientTrayPaper = trayPaperCount !== null && sheetsNeeded > trayPaperCount;
 
   return (
     <div className="mobile-shell pb-36">
@@ -375,12 +382,27 @@ export function PrintOptionsPage() {
               Printing is temporarily paused ({printer.status === "PAPER_EMPTY" ? "Out of paper" : "Printer not connected"}).
             </p>
           )}
+          {!isBlocked && insufficientTrayPaper && (
+            <p className="text-danger text-xs font-semibold mb-2">
+              Only {trayPaperCount} sheet{trayPaperCount === 1 ? "" : "s"} left in printer tray, but this print needs {sheetsNeeded} sheet{sheetsNeeded === 1 ? "" : "s"}.
+            </p>
+          )}
+          {trayPaperCount !== null && !isBlocked && !insufficientTrayPaper && (
+            <p className="text-xs text-slate-500 mb-2">
+              Sheets needed: <span className="font-semibold text-ink">{sheetsNeeded}</span> • Tray remaining:{" "}
+              <span className="font-semibold text-ink">{trayPaperCount}</span>
+            </p>
+          )}
 
           <BigButton
             onClick={handleContinue}
-            disabled={!price || calculating || submitting || isBlocked}
+            disabled={!price || calculating || submitting || isBlocked || insufficientTrayPaper}
           >
-            {!isBlocked ? "Continue to Payment" : "Printer Unavailable"}
+            {isBlocked
+              ? "Printer Unavailable"
+              : insufficientTrayPaper
+              ? `Not Enough Paper (${trayPaperCount} left)`
+              : "Continue to Payment"}
           </BigButton>
         </div>
       </div>

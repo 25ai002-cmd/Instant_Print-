@@ -26,6 +26,7 @@ import {
   getPrintoutsAnalytics,
   reconcileAdminOrder,
   retryAdminOrder,
+  updateAdminTrayPaperCount,
 } from "../services/api";
 import { AdminPrinterHealthResponse, PrintoutBreakdownRow, PrintoutsAnalyticsResponse } from "../types";
 
@@ -71,15 +72,35 @@ export function PrintoutsDashboard() {
   const [printerHealth, setPrinterHealth] = useState<AdminPrinterHealthResponse | null>(null);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [trayInput, setTrayInput] = useState<string>("250");
+  const [updatingTray, setUpdatingTray] = useState(false);
 
   const fetchPrinterHealth = useCallback(async () => {
     try {
       const health = await getAdminPrinterHealth();
       setPrinterHealth(health);
+      if (typeof health.printer.trayPaperCount === "number") {
+        setTrayInput((prev) => (document.activeElement?.id === "tray-count-input" ? prev : String(health.printer.trayPaperCount)));
+      }
     } catch {
       // non-fatal if admin endpoint is restricted or temporarily unavailable
     }
   }, []);
+
+  const handleUpdateTray = async (newCount: number) => {
+    setUpdatingTray(true);
+    setActionMsg(null);
+    try {
+      const res = await updateAdminTrayPaperCount(newCount);
+      setTrayInput(String(res.trayPaperCount));
+      setActionMsg(`Tray paper count updated to ${res.trayPaperCount} sheet(s).`);
+      await fetchPrinterHealth();
+    } catch (err) {
+      setActionMsg(apiErrorMessage(err, "Failed to update tray paper count."));
+    } finally {
+      setUpdatingTray(false);
+    }
+  };
 
   const fetchAnalytics = useCallback(async (isRefresh = false) => {
     try {
@@ -383,12 +404,63 @@ export function PrintoutsDashboard() {
                 </p>
               </div>
               <div className="rounded-xl border border-slate-100 bg-slate-50 p-3">
+                <p className="text-[11px] font-semibold uppercase text-slate-400">Sheets in Tray</p>
+                <p
+                  className={`mt-1 text-sm font-bold ${
+                    (printerHealth.printer.trayPaperCount ?? 0) <= 0
+                      ? "text-red-600"
+                      : (printerHealth.printer.trayPaperCount ?? 0) <= 20
+                      ? "text-amber-600"
+                      : "text-emerald-700"
+                  }`}
+                >
+                  {printerHealth.printer.trayPaperCount ?? 0} sheets
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-100 bg-slate-50 p-3">
                 <p className="text-[11px] font-semibold uppercase text-slate-400">Last Comm</p>
                 <p className="mt-1 text-xs font-semibold text-slate-700">
                   {printerHealth.printer.lastSuccessfulCommunication
                     ? new Date(printerHealth.printer.lastSuccessfulCommunication).toLocaleTimeString("en-IN")
                     : "Never"}
                 </p>
+              </div>
+            </div>
+
+            {/* Tray Paper Count Management */}
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3">
+              <div>
+                <p className="text-xs font-bold text-slate-800">Paper Tray Counter (Auto-deducts after each print)</p>
+                <p className="text-[11px] text-slate-500">
+                  Orders needing more sheets than available in the tray are blocked before payment.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  id="tray-count-input"
+                  type="number"
+                  min={0}
+                  max={1000}
+                  value={trayInput}
+                  onChange={(e) => setTrayInput(e.target.value)}
+                  className="w-24 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-900 outline-none focus:border-blue-500"
+                />
+                <button
+                  type="button"
+                  disabled={updatingTray}
+                  onClick={() => handleUpdateTray(Math.max(0, Number(trayInput) || 0))}
+                  className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+                >
+                  Set Sheets
+                </button>
+                <button
+                  type="button"
+                  disabled={updatingTray}
+                  onClick={() => handleUpdateTray(250)}
+                  className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-40"
+                >
+                  Refill 250
+                </button>
               </div>
             </div>
 

@@ -173,6 +173,7 @@ export interface PrinterHealthSnapshot {
   lastSuccessfulCommunication: number | null;
   lastCheckedAt: number;
   activeSpoolerJobs: number;
+  trayPaperCount?: number;
   availablePrinters: string[];
   capabilities: {
     usbLptStatus: boolean;

@@ -159,6 +159,23 @@ export async function initDatabase(): Promise<void> {
     created_at BIGINT NOT NULL
   )`);
 
+  await dbRun(`CREATE TABLE IF NOT EXISTS printer_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at BIGINT NOT NULL
+  )`);
+
+  const existingTray = await dbGet<{ value: string }>(`SELECT value FROM printer_settings WHERE key = ?`, [
+    "tray_paper_count",
+  ]);
+  if (!existingTray) {
+    await dbRun(`INSERT INTO printer_settings (key, value, updated_at) VALUES (?, ?, ?)`, [
+      "tray_paper_count",
+      "250",
+      Date.now(),
+    ]);
+  }
+
   console.log(
     USE_POSTGRES
       ? "[Database] PostgreSQL database initialized."
@@ -514,6 +531,30 @@ export async function listPrinterStatusLogs(limit = 50): Promise<PrinterStatusLo
     errorMessage: r.error_message || undefined,
     createdAt: Number(r.created_at),
   }));
+}
+
+export async function getTrayPaperCount(): Promise<number> {
+  const row = await dbGet<{ value: string }>(`SELECT value FROM printer_settings WHERE key = ?`, [
+    "tray_paper_count",
+  ]);
+  const parsed = row ? parseInt(row.value, 10) : 250;
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 250;
+}
+
+export async function setTrayPaperCount(count: number): Promise<number> {
+  const safeCount = Math.max(0, Math.min(1000, Math.floor(count)));
+  await dbRun(
+    `INSERT INTO printer_settings (key, value, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    ["tray_paper_count", String(safeCount), Date.now()]
+  );
+  return safeCount;
+}
+
+export async function deductTrayPaperCount(sheets: number): Promise<number> {
+  const current = await getTrayPaperCount();
+  const next = Math.max(0, current - Math.max(0, Math.floor(sheets)));
+  return setTrayPaperCount(next);
 }
 
 function toLocalParts(ts: number, tzOffsetMinutes: number) {

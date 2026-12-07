@@ -87,6 +87,7 @@ interface KioskSession {
   attachedClientToken?: string;
   accessCode?: string;
   spooledToPhysical?: boolean;
+  trayDeducted?: boolean;
   file?: FileMeta;
   options?: PrintOptions;
   price?: PriceBreakdown;
@@ -341,6 +342,31 @@ function getBaseUrl(req: Request, clientOrigin?: string): string {
   const host = (req.headers.get("x-forwarded-host") || req.headers.get("host") || url.host).split(",")[0].trim();
   const proto = (req.headers.get("x-forwarded-proto") || url.protocol.replace(":", "") || "https").split(",")[0].trim();
   return `${proto}://${host}`;
+}
+
+async function getCloudTrayPaperCount(): Promise<number> {
+  try {
+    const data = (await blobStore(PRINTER_STORE).get("tray", { type: "json" })) as { count?: number } | null;
+    if (data && typeof data.count === "number" && Number.isFinite(data.count) && data.count >= 0) {
+      return Math.floor(data.count);
+    }
+  } catch {
+    // fallback
+  }
+  return 250;
+}
+
+async function setCloudTrayPaperCount(count: number): Promise<number> {
+  const safeCount = Math.max(0, Math.min(1000, Math.floor(count)));
+  await blobStore(PRINTER_STORE).setJSON("tray", { count: safeCount, updatedAt: Date.now() });
+  return safeCount;
+}
+
+function calcSheetsNeeded(session: KioskSession): number {
+  const totalPhysicalPages = Math.max(1, (session.price?.bwPages || 0) + (session.price?.colorPages || 0));
+  const sidesDiv = session.options?.sides === "DOUBLE" ? 2 : 1;
+  const perSheetDiv = session.options?.pagesPerSheet || 1;
+  return Math.max(1, Math.ceil(totalPhysicalPages / (sidesDiv * perSheetDiv)));
 }
 
 async function getSession(id: string): Promise<KioskSession | null> {
@@ -808,7 +834,22 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       }
       if (!session.price) return errorResponse("Missing price breakdown", 400);
 
-      // Block printing if local printer bridge reported PAPER_EMPTY or PRINTER_DISCONNECTED
+      // Block printing if local printer bridge reported PAPER_EMPTY / PRINTER_DISCONNECTED or tray doesn't have enough sheets
+      const sheetsNeeded = calcSheetsNeeded(session);
+      const trayPaperCount = await getCloudTrayPaperCount();
+      if (sheetsNeeded > trayPaperCount) {
+        return jsonResponse(
+          {
+            error: {
+              message: `Only ${trayPaperCount} sheet(s) left in printer tray, but job needs ${sheetsNeeded} sheet(s).`,
+              code: "INSUFFICIENT_PAPER",
+              printerStatus: trayPaperCount <= 0 ? "PAPER_EMPTY" : "READY",
+            },
+          },
+          503
+        );
+      }
+
       try {
         const latestPrinter = (await blobStore(PRINTER_STORE).get("latest", { type: "json" })) as any;
         if (latestPrinter) {
@@ -961,9 +1002,18 @@ export default async (req: Request, _context: Context): Promise<Response> => {
                 estimatedSecondsRemaining: 8,
               };
 
+          let trayDeducted = Boolean(session.trayDeducted);
+          if (!trayDeducted && !paperEmpty) {
+            const sheets = calcSheetsNeeded(session);
+            const curTray = await getCloudTrayPaperCount();
+            await setCloudTrayPaperCount(Math.max(0, curTray - sheets));
+            trayDeducted = true;
+          }
+
           const updated = await saveSession({
             ...session,
             spooledToPhysical: true,
+            trayDeducted,
             stage: isCompleted ? "COMPLETED" : "PRINTING",
             printJob: nextPrintJob,
           });
@@ -984,6 +1034,7 @@ export default async (req: Request, _context: Context): Promise<Response> => {
     }
 
     if (req.method === "GET" && route === "/printer-status") {
+      const trayPaperCount = await getCloudTrayPaperCount();
       try {
         const latest = (await blobStore(PRINTER_STORE).get("latest", { type: "json" })) as Record<string, any> | null;
         if (!latest || Date.now() - (latest.bridgeSyncedAt || 0) > 20_000) {
@@ -996,7 +1047,7 @@ export default async (req: Request, _context: Context): Promise<Response> => {
             model: latest?.model || "Brother DCP-L2531DW",
             portName: latest?.portName || "USB001",
             connectionStatus: "DISCONNECTED",
-            paperStatus: "UNKNOWN",
+            paperStatus: trayPaperCount <= 0 ? "EMPTY" : "UNKNOWN",
             tonerStatus: "UNKNOWN",
             coverStatus: "UNKNOWN",
             tonerSupportNote: "",
@@ -1004,6 +1055,7 @@ export default async (req: Request, _context: Context): Promise<Response> => {
             lastSuccessfulCommunication: latest?.lastSuccessfulCommunication || null,
             lastCheckedAt: Date.now(),
             activeSpoolerJobs: 0,
+            trayPaperCount,
             availablePrinters: latest?.availablePrinters || [],
             capabilities: latest?.capabilities || {
               usbLptStatus: false,
@@ -1014,25 +1066,38 @@ export default async (req: Request, _context: Context): Promise<Response> => {
             },
           });
         }
-        return jsonResponse(latest);
+        if (trayPaperCount <= 0 && latest.status !== "PRINTER_DISCONNECTED") {
+          return jsonResponse({
+            ...latest,
+            status: "PAPER_EMPTY",
+            severity: "red",
+            isCritical: true,
+            canAcceptPrintJobs: false,
+            paperStatus: "EMPTY",
+            trayPaperCount: 0,
+            errorMessage: "Paper tray is empty (0 sheets remaining).",
+          });
+        }
+        return jsonResponse({ ...latest, trayPaperCount });
       } catch {
         return jsonResponse({
-          status: "UNKNOWN",
-          severity: "grey",
-          isCritical: false,
-          canAcceptPrintJobs: true,
+          status: trayPaperCount <= 0 ? "PAPER_EMPTY" : "UNKNOWN",
+          severity: trayPaperCount <= 0 ? "red" : "grey",
+          isCritical: trayPaperCount <= 0,
+          canAcceptPrintJobs: trayPaperCount > 0,
           printerName: "Brother DCP-L2530DW series",
           model: "Brother DCP-L2531DW",
           portName: "USB001",
           connectionStatus: "UNKNOWN",
-          paperStatus: "UNKNOWN",
+          paperStatus: trayPaperCount <= 0 ? "EMPTY" : "UNKNOWN",
           tonerStatus: "UNKNOWN",
           coverStatus: "UNKNOWN",
           tonerSupportNote: "",
-          errorMessage: null,
+          errorMessage: trayPaperCount <= 0 ? "Paper tray is empty (0 sheets remaining)." : null,
           lastSuccessfulCommunication: null,
           lastCheckedAt: Date.now(),
           activeSpoolerJobs: 0,
+          trayPaperCount,
           availablePrinters: [],
           capabilities: {
             usbLptStatus: false,
@@ -1043,6 +1108,58 @@ export default async (req: Request, _context: Context): Promise<Response> => {
           },
         });
       }
+    }
+
+    if (req.method === "GET" && route === "/admin/printer-health") {
+      const trayPaperCount = await getCloudTrayPaperCount();
+      const latest = (await blobStore(PRINTER_STORE).get("latest", { type: "json" }).catch(() => null)) as Record<string, any> | null;
+      const isStale = !latest || Date.now() - (latest.bridgeSyncedAt || 0) > 20_000;
+      const effectiveStatus = isStale
+        ? "PRINTER_DISCONNECTED"
+        : trayPaperCount <= 0
+        ? "PAPER_EMPTY"
+        : latest?.status || "UNKNOWN";
+      return jsonResponse({
+        printer: {
+          ...(latest || {}),
+          status: effectiveStatus,
+          severity: effectiveStatus === "READY" ? "green" : effectiveStatus === "PAPER_EMPTY" ? "red" : "grey",
+          isCritical: effectiveStatus === "PAPER_EMPTY" || effectiveStatus === "PRINTER_DISCONNECTED",
+          canAcceptPrintJobs: effectiveStatus === "READY" && trayPaperCount > 0,
+          printerName: latest?.printerName || "Brother DCP-L2530DW series",
+          model: latest?.model || "Brother DCP-L2531DW",
+          portName: latest?.portName || "USB001",
+          connectionStatus: isStale ? "DISCONNECTED" : latest?.connectionStatus || "CONNECTED",
+          paperStatus: trayPaperCount <= 0 ? "EMPTY" : latest?.paperStatus || "OK",
+          tonerStatus: latest?.tonerStatus || "UNKNOWN",
+          coverStatus: latest?.coverStatus || "OK",
+          tonerSupportNote: latest?.tonerSupportNote || "",
+          errorMessage:
+            trayPaperCount <= 0
+              ? "Paper tray is empty (0 sheets remaining)."
+              : isStale
+              ? "Local kiosk printer bridge is not connected."
+              : latest?.errorMessage || null,
+          lastSuccessfulCommunication: latest?.lastSuccessfulCommunication || null,
+          lastCheckedAt: Date.now(),
+          activeSpoolerJobs: latest?.activeSpoolerJobs || 0,
+          trayPaperCount,
+          availablePrinters: latest?.availablePrinters || [],
+        },
+        pendingOrdersCount: 0,
+        pendingOrders: [],
+        recentLogs: [],
+      });
+    }
+
+    if (req.method === "POST" && route === "/admin/printer/tray") {
+      const { trayPaperCount } = (await req.json()) as { trayPaperCount: number };
+      const parsed = Number(trayPaperCount);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        return errorResponse("trayPaperCount must be a non-negative number", 400);
+      }
+      const updated = await setCloudTrayPaperCount(parsed);
+      return jsonResponse({ success: true, trayPaperCount: updated });
     }
 
     // Printer info endpoints (cloud mode)
