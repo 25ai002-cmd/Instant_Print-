@@ -95,6 +95,19 @@ export function PaymentScreen() {
     return () => clearInterval(t);
   }, [sessionId, phase, navigate]);
 
+  // Auto-resume paid-but-unspooled order once printer recovers to READY
+  useEffect(() => {
+    if (phase !== "PAID_WAITING" || !sessionId || !printer.canAcceptPrintJobs || startingPrintRef.current) return;
+    startingPrintRef.current = true;
+    setPhase("SUCCESS");
+    startPrint(sessionId)
+      .then(() => navigate(`/printing/${sessionId}`))
+      .catch(() => {
+        startingPrintRef.current = false;
+        setPhase("PAID_WAITING");
+      });
+  }, [phase, sessionId, printer.canAcceptPrintJobs, navigate]);
+
   const handleCancel = async () => {
     if (sessionId) await deleteSession(sessionId).catch(() => undefined);
     navigate("/");
@@ -146,19 +159,6 @@ export function PaymentScreen() {
       </div>
     );
   }
-
-  // Auto-resume paid-but-unspooled order once printer recovers to READY
-  useEffect(() => {
-    if (phase !== "PAID_WAITING" || !sessionId || !printer.canAcceptPrintJobs || startingPrintRef.current) return;
-    startingPrintRef.current = true;
-    setPhase("SUCCESS");
-    startPrint(sessionId)
-      .then(() => navigate(`/printing/${sessionId}`))
-      .catch(() => {
-        startingPrintRef.current = false;
-        setPhase("PAID_WAITING");
-      });
-  }, [phase, sessionId, printer.canAcceptPrintJobs, navigate]);
 
   if (phase === "PAID_WAITING") {
     return (
