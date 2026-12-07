@@ -90,19 +90,28 @@ export function KioskDisplay() {
     return () => clearInterval(timer);
   }, [session?.stage]);
 
-  // Break session if user scans QR (AWAITING_UPLOAD) and does not upload within 45 seconds
+  // Break session if user doesn't upload in 45s OR doesn't complete payment within 2 minutes after upload
   useEffect(() => {
-    if (session?.stage !== "AWAITING_UPLOAD") return;
+    const isAwaitingUpload = session?.stage === "AWAITING_UPLOAD";
+    const isPostUploadIdle =
+      (session?.stage === "FILE_UPLOADED" ||
+        session?.stage === "AWAITING_PAYMENT" ||
+        session?.stage === "PAYMENT_FAILED") &&
+      session?.payment?.status !== "PAID";
+
+    if (!isAwaitingUpload && !isPostUploadIdle) return;
     const id = sessionIdRef.current;
     if (!id) return;
+
+    const timeoutMs = isAwaitingUpload ? 45_000 : 120_000;
     const timer = setTimeout(async () => {
       if (resettingRef.current) return;
       resettingRef.current = true;
       await deleteSession(id).catch(() => undefined);
       startNewSession();
-    }, 45_000);
+    }, timeoutMs);
     return () => clearTimeout(timer);
-  }, [session?.stage, session?.id, startNewSession]);
+  }, [session?.stage, session?.id, session?.updatedAt, session?.payment?.status, startNewSession]);
 
   // On completion, countdown then reset
   useEffect(() => {

@@ -143,6 +143,21 @@ export function PrintOptionsPage() {
     return () => clearTimeout(handle);
   }, [sessionId, file, options, pageRangeMode, customPageRange, selectedPages.length]);
 
+  // Poll session expiry while user is choosing print options so phone redirects to /expired after 2 min
+  useEffect(() => {
+    if (!sessionId) return;
+    const t = setInterval(async () => {
+      try {
+        await getSession(sessionId);
+      } catch (err: any) {
+        if (err?.response?.status === 404) {
+          navigate("/expired", { replace: true });
+        }
+      }
+    }, 5000);
+    return () => clearInterval(t);
+  }, [sessionId, navigate]);
+
   const handleContinue = async () => {
     if (!sessionId || !price || isBlocked || insufficientTrayPaper) return;
     setSubmitting(true);

@@ -10,6 +10,7 @@ import {
 
 const SESSION_TTL_MS = 60 * 60 * 1000; // 60 minutes TTL for active sessions
 const AWAITING_UPLOAD_TIMEOUT_MS = 45 * 1000; // 45s timeout if user scans QR but doesn't upload
+const POST_UPLOAD_IDLE_TIMEOUT_MS = 2 * 60 * 1000; // 2 min timeout if user doesn't complete payment
 const CLEANUP_INTERVAL_MS = 5 * 1000;
 
 class SessionManager {
@@ -141,7 +142,17 @@ class SessionManager {
     for (const [id, session] of this.sessions) {
       const uploadTimedOut =
         session.stage === "AWAITING_UPLOAD" && now - session.updatedAt >= AWAITING_UPLOAD_TIMEOUT_MS;
-      if (session.expiresAt < now || uploadTimedOut) {
+      const postUploadTimedOut =
+        (session.stage === "FILE_UPLOADED" ||
+          session.stage === "AWAITING_PAYMENT" ||
+          session.stage === "PAYMENT_FAILED") &&
+        session.payment?.status !== "PAID" &&
+        now - session.updatedAt >= POST_UPLOAD_IDLE_TIMEOUT_MS;
+
+      if (session.expiresAt < now || uploadTimedOut || postUploadTimedOut) {
+        if (session.payment?.status !== "PAID") {
+          this.deleteUploadedFile(session);
+        }
         this.sessions.delete(id);
       }
     }

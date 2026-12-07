@@ -97,6 +97,7 @@ interface KioskSession {
 
 const SESSION_TTL_MS = 60 * 60 * 1000;
 const AWAITING_UPLOAD_TIMEOUT_MS = 45 * 1000;
+const POST_UPLOAD_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 const PAYMENT_WINDOW_MS = 3 * 60 * 1000;
 const MAX_UPLOAD_BYTES = 4.5 * 1024 * 1024; // Netlify Function body limit safe cap
 
@@ -375,8 +376,21 @@ async function getSession(id: string): Promise<KioskSession | null> {
   const store = blobStore(SESSIONS_STORE);
   const session = (await store.get(id, { type: "json" })) as KioskSession | null;
   if (!session) return null;
-  if (Date.now() > session.expiresAt) {
-    await store.delete(id);
+  const now = Date.now();
+  const uploadTimedOut =
+    session.stage === "AWAITING_UPLOAD" && now - session.updatedAt >= AWAITING_UPLOAD_TIMEOUT_MS;
+  const postUploadTimedOut =
+    (session.stage === "FILE_UPLOADED" ||
+      session.stage === "AWAITING_PAYMENT" ||
+      session.stage === "PAYMENT_FAILED") &&
+    session.payment?.status !== "PAID" &&
+    now - session.updatedAt >= POST_UPLOAD_IDLE_TIMEOUT_MS;
+
+  if (now > session.expiresAt || uploadTimedOut || postUploadTimedOut) {
+    await store.delete(id).catch(() => undefined);
+    if (session.payment?.status !== "PAID") {
+      await blobStore(FILES_STORE).delete(id).catch(() => undefined);
+    }
     return null;
   }
   return session;
