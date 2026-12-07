@@ -9,3 +9,6 @@ dev.db
 *.db
 *.db-journal
 
+
+# Local Netlify folder
+.netlify
