@@ -6,7 +6,6 @@ import { Logo } from "../components/Logo";
 import { BigButton } from "../components/BigButton";
 import { StatusRing } from "../components/StatusRing";
 import { UpiQrCard } from "../components/UpiQrCard";
-import { PrinterAlertModal } from "../components/PrinterAlertModal";
 import { usePrinterMonitor } from "../hooks/usePrinterMonitor";
 import {
   apiErrorMessage,
@@ -29,7 +28,7 @@ export function PaymentScreen() {
   const [error, setError] = useState<string | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(0);
   const startingPrintRef = useRef(false);
-  const { printer, shouldShowModal, dismissWarning } = usePrinterMonitor();
+  const { printer } = usePrinterMonitor();
 
   const beginPayment = useCallback(
     async (isRetry: boolean) => {
@@ -163,13 +162,6 @@ export function PaymentScreen() {
   if (phase === "PAID_WAITING") {
     return (
       <div className="mobile-shell items-center justify-center text-center px-6 gap-4">
-        <PrinterAlertModal
-          status={printer.status}
-          open={shouldShowModal}
-          printerName={printer.printerName}
-          errorMessage={printer.errorMessage}
-          onDismissWarning={dismissWarning}
-        />
         <div className="w-20 h-20 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center">
           <Loader2 className="animate-spin" size={38} />
         </div>
@@ -245,14 +237,6 @@ export function PaymentScreen() {
       <button onClick={handleCancel} className="mt-6 text-sm text-muted underline">
         Cancel and return home
       </button>
-
-      <PrinterAlertModal
-        status={printer.status}
-        open={shouldShowModal}
-        printerName={printer.printerName}
-        errorMessage={printer.errorMessage}
-        onDismissWarning={dismissWarning}
-      />
     </div>
   );
 }

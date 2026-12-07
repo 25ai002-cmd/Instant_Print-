@@ -25,44 +25,11 @@ const MODAL_CONTENT: Record<string, ModalCopy> = {
     badge: "Paper Tray Empty",
     tone: "red",
   },
-  TONER_EMPTY: {
-    title: "🖨️ Toner Empty",
-    message:
-      "Our printer needs a toner replacement. We're sorry for the inconvenience 😊 Printing will resume once the issue is resolved.",
-    badge: "Toner Replacement Required",
-    tone: "red",
-  },
-  TONER_LOW: {
-    title: "⚠️ Toner Running Low",
-    message: "Our printer toner is running low. Printing may be affected soon.",
-    badge: "Low Toner Warning",
-    tone: "amber",
-  },
-  PAPER_JAM: {
-    title: "⚠️ Paper Jam Detected",
-    message:
-      "A paper jam has been detected. We're sorry for the inconvenience 😊 Please wait while the issue is resolved.",
-    badge: "Paper Jam",
-    tone: "red",
-  },
   PRINTER_DISCONNECTED: {
     title: "🔌 Printer Connection Lost",
     message: "We are temporarily unable to communicate with the printer. Please try again shortly.",
-    badge: "Printer Offline",
+    badge: "Printer Not Connected",
     tone: "slate",
-  },
-  COVER_OPEN: {
-    title: "⚠️ Printer Cover Open",
-    message: "Please wait while the printer cover issue is resolved.",
-    badge: "Cover Open",
-    tone: "red",
-  },
-  PRINTER_ERROR: {
-    title: "⚠️ Printer Unavailable",
-    message:
-      "The printer is currently reporting a hardware error. Please wait while the issue is resolved.",
-    badge: "Printer Error",
-    tone: "red",
   },
 };
 

@@ -116,12 +116,15 @@ export function usePrinterMonitor() {
     }
   }, [printer.isCritical, printer.status]);
 
-  const shouldShowModal =
+  const isBlocked =
     printer.lastCheckedAt > 0 &&
-    (printer.isCritical || (printer.status === "TONER_LOW" && dismissedWarningStatus !== "TONER_LOW"));
+    (printer.status === "PAPER_EMPTY" || printer.status === "PRINTER_DISCONNECTED");
+
+  const shouldShowModal = isBlocked;
 
   return {
     printer,
+    isBlocked,
     shouldShowModal,
     dismissWarning,
     refresh,

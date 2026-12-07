@@ -4,7 +4,6 @@ import { Loader2, IndianRupee, Layers, Palette, FileStack, Copy, Check, SlidersH
 import { Logo } from "../components/Logo";
 import { BigButton } from "../components/BigButton";
 import { DocumentPreview } from "../components/DocumentPreview";
-import { PrinterAlertModal } from "../components/PrinterAlertModal";
 import { usePrinterMonitor } from "../hooks/usePrinterMonitor";
 import { apiErrorMessage, calculatePrice, getSession } from "../services/api";
 import { ColorMode, FileMeta, PageRangeMode, PaperSize, PriceBreakdown, SidesMode } from "../types";
@@ -49,7 +48,7 @@ export function PrintOptionsPage() {
   const [calculating, setCalculating] = useState(false);
   const [priceError, setPriceError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const { printer, shouldShowModal, dismissWarning } = usePrinterMonitor();
+  const { printer, isBlocked } = usePrinterMonitor();
 
   useEffect(() => {
     if (!sessionId) return;
@@ -145,7 +144,7 @@ export function PrintOptionsPage() {
   }, [sessionId, file, options, pageRangeMode, customPageRange, selectedPages.length]);
 
   const handleContinue = async () => {
-    if (!sessionId || !price || !printer.canAcceptPrintJobs) return;
+    if (!sessionId || !price || isBlocked) return;
     setSubmitting(true);
     navigate(`/payment/${sessionId}`);
   };
@@ -371,27 +370,20 @@ export function PrintOptionsPage() {
           </div>
 
           {priceError && <p className="text-danger text-xs mb-2">{priceError}</p>}
-          {!printer.canAcceptPrintJobs && (
+          {isBlocked && (
             <p className="text-danger text-xs font-semibold mb-2">
-              Printing is temporarily paused ({printer.errorMessage || printer.status}).
+              Printing is temporarily paused ({printer.status === "PAPER_EMPTY" ? "Out of paper" : "Printer not connected"}).
             </p>
           )}
 
           <BigButton
             onClick={handleContinue}
-            disabled={!price || calculating || submitting || !printer.canAcceptPrintJobs}
+            disabled={!price || calculating || submitting || isBlocked}
           >
-            {printer.canAcceptPrintJobs ? "Continue to Payment" : "Printer Unavailable"}
+            {!isBlocked ? "Continue to Payment" : "Printer Unavailable"}
           </BigButton>
         </div>
       </div>
-      <PrinterAlertModal
-        status={printer.status}
-        open={shouldShowModal}
-        printerName={printer.printerName}
-        errorMessage={printer.errorMessage}
-        onDismissWarning={dismissWarning}
-      />
     </div>
   );
 }

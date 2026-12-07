@@ -3,18 +3,17 @@ import { useNavigate, useParams } from "react-router-dom";
 import { AlertTriangle } from "lucide-react";
 import { Logo } from "../components/Logo";
 import { StatusRing } from "../components/StatusRing";
-import { PrinterAlertModal } from "../components/PrinterAlertModal";
 import { usePrinterMonitor } from "../hooks/usePrinterMonitor";
 import { getPrintStatus } from "../services/api";
 import { PrintJobInfo } from "../types";
 
-const FAULT_STATES = new Set(["PAPER_EMPTY", "OUT_OF_INK", "OFFLINE", "ERROR"]);
+const FAULT_STATES = new Set(["PAPER_EMPTY", "OFFLINE"]);
 
 export function PrintingScreen() {
   const { sessionId } = useParams<{ sessionId: string }>();
   const navigate = useNavigate();
   const [job, setJob] = useState<PrintJobInfo | null>(null);
-  const { printer, shouldShowModal, dismissWarning } = usePrinterMonitor();
+  const { printer, isBlocked } = usePrinterMonitor();
 
   useEffect(() => {
     if (!sessionId) return;
@@ -32,18 +31,11 @@ export function PrintingScreen() {
     return () => clearInterval(t);
   }, [sessionId, navigate]);
 
-  const isFault = Boolean((job && FAULT_STATES.has(job.state)) || printer.isCritical);
+  const isFault = Boolean((job && FAULT_STATES.has(job.state)) || isBlocked);
 
   if (isFault) {
     return (
       <div className="mobile-shell items-center justify-center text-center px-6">
-        <PrinterAlertModal
-          status={printer.isCritical ? printer.status : "PRINTER_ERROR"}
-          open={shouldShowModal || isFault}
-          printerName={printer.printerName}
-          errorMessage={job?.error || printer.errorMessage}
-          onDismissWarning={dismissWarning}
-        />
         <div className="w-20 h-20 rounded-full bg-danger/10 flex items-center justify-center mb-6">
           <AlertTriangle className="text-danger" size={40} />
         </div>
@@ -62,13 +54,6 @@ export function PrintingScreen() {
 
   return (
     <div className="mobile-shell items-center justify-center text-center">
-      <PrinterAlertModal
-        status={printer.status}
-        open={shouldShowModal}
-        printerName={printer.printerName}
-        errorMessage={printer.errorMessage}
-        onDismissWarning={dismissWarning}
-      />
       <div className="pb-6">
         <Logo />
       </div>

@@ -1,7 +1,7 @@
 import { useNavigate } from "react-router-dom";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { CheckCircle2, Smartphone, QrCode, AlertTriangle, Printer } from "lucide-react";
+import { CheckCircle2, Smartphone, QrCode, AlertTriangle } from "lucide-react";
 import { Logo } from "../components/Logo";
 import { KioskCard } from "../components/KioskCard";
 import { StatusRing } from "../components/StatusRing";
@@ -284,16 +284,6 @@ function PrintingView({ progress, session }: { progress: number; session: KioskS
       </div>
       <h2 className="mt-8 font-display text-3xl font-extrabold text-ink">Printing Document…</h2>
       <p className="mt-2 text-muted text-base">Spooling document to your physical printer.</p>
-      
-      <div className="mt-6 flex flex-col items-center gap-3">
-        <button
-          type="button"
-          onClick={() => session?.id && triggerBrowserPrint(session.id)}
-          className="px-6 py-3 rounded-control bg-primary hover:bg-primary-dark text-white font-bold text-sm shadow-md transition-all flex items-center gap-2"
-        >
-          <Printer size={18} /> Send to Physical Printer Now
-        </button>
-      </div>
     </KioskCard>
   );
 }
