@@ -165,6 +165,7 @@ export function PrintoutsDashboard() {
     if (!data) return [];
     const q = searchQuery.trim().toLowerCase();
     return data.records.filter((r) => {
+      if (r.printStatus === "PRINTING" || r.printStatus === "SPOOLING") return false;
       if (dateFilter) {
         const d = new Date(r.createdAt);
         const pad = (n: number) => String(n).padStart(2, "0");

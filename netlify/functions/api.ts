@@ -886,7 +886,6 @@ export default async (req: Request, _context: Context): Promise<Response> => {
         stage: "PRINTING",
         printJob,
       });
-      await recordPrintout(updated, false);
       return jsonResponse(updated);
     }
 
@@ -1017,7 +1016,9 @@ export default async (req: Request, _context: Context): Promise<Response> => {
             stage: isCompleted ? "COMPLETED" : "PRINTING",
             printJob: nextPrintJob,
           });
-          await recordPrintout(updated, isCompleted);
+          if (isCompleted) {
+            await recordPrintout(updated, true);
+          }
         }
       }
       return jsonResponse({ success: true });
