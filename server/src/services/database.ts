@@ -396,7 +396,7 @@ export async function upsertPrintoutRecord(
   const params = [
     session.id,
     session.id,
-    session.file?.originalName || "Document",
+    "Print Job",
     session.accessCode || session.file?.accessCode || null,
     session.options?.colorMode || "BW",
     session.options?.paperSize || session.file?.detectedPaperSize || "A4",
@@ -423,7 +423,7 @@ function mapPrintoutRow(r: any): DbPrintoutRecord {
   return {
     id: r.id,
     sessionId: r.session_id,
-    fileName: r.file_name,
+    fileName: "Print Job",
     accessCode: r.access_code || undefined,
     colorMode: r.color_mode,
     paperSize: r.paper_size,

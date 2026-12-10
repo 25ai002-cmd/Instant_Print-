@@ -7,7 +7,7 @@ const Razorpay = require("razorpay");
 
 const PAYMENT_WINDOW_MS = 3 * 60 * 1000; // 3 minute UPI payment window
 const UPI_PAYEE_VPA = process.env.UPI_PAYEE_VPA ?? "6353874452@ibl";
-const UPI_PAYEE_NAME = process.env.UPI_PAYEE_NAME ?? "PrintATM Kiosk";
+const UPI_PAYEE_NAME = process.env.UPI_PAYEE_NAME ?? "Instant Print Kiosk";
 
 const RAZORPAY_KEY_ID = process.env.RAZORPAY_KEY_ID;
 const RAZORPAY_KEY_SECRET = process.env.RAZORPAY_KEY_SECRET;
@@ -58,7 +58,7 @@ function buildUpiIntentUrl(orderId: string, amount: number): string {
     tr: orderId,
     am: amount.toFixed(2),
     cu: "INR",
-    tn: "PrintATM kiosk print job",
+    tn: "Instant Print kiosk print job",
   });
   return `upi://pay?${params.toString()}`;
 }

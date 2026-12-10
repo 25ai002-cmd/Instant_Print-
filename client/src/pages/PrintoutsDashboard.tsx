@@ -9,7 +9,6 @@ import {
   CheckCircle2,
   Clock,
   Download,
-  FileText,
   IndianRupee,
   Printer,
   RefreshCw,
@@ -174,7 +173,6 @@ export function PrintoutsDashboard() {
       }
       if (!q) return true;
       return (
-        r.fileName.toLowerCase().includes(q) ||
         (r.accessCode && r.accessCode.toLowerCase().includes(q)) ||
         (r.orderId && r.orderId.toLowerCase().includes(q)) ||
         r.colorMode.toLowerCase().includes(q) ||
@@ -187,7 +185,6 @@ export function PrintoutsDashboard() {
     if (!data) return;
     const headers = [
       "Date & Time",
-      "Document Name",
       "Access Code",
       "Color Mode",
       "Paper Size",
@@ -208,7 +205,6 @@ export function PrintoutsDashboard() {
     const rows = filteredRecords.map((r) =>
       [
         formatDateTime(r.createdAt),
-        r.fileName,
         r.accessCode || "",
         r.colorMode,
         r.paperSize,
@@ -230,7 +226,7 @@ export function PrintoutsDashboard() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `printatm-printouts-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `instant-print-printouts-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -493,7 +489,7 @@ export function PrintoutsDashboard() {
                     >
                       <div>
                         <p className="font-bold text-slate-900">
-                          {ord.fileName} • {formatINR(ord.amount)}
+                          {ord.accessCode ? `Code: ${ord.accessCode}` : `Order ${ord.sessionId.slice(0, 8)}`} • {formatINR(ord.amount)}
                         </p>
                         <p className="text-slate-600">
                           Status: <span className="font-semibold">{ord.printStatus}</span>
@@ -680,7 +676,7 @@ export function PrintoutsDashboard() {
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search file, code, order..."
+                      placeholder="Search code, order..."
                       className="rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs text-slate-800 outline-none focus:border-blue-500 focus:bg-white"
                     />
                   </div>
@@ -711,7 +707,7 @@ export function PrintoutsDashboard() {
                     <thead>
                       <tr className="border-b border-slate-100 text-xs font-semibold uppercase tracking-wider text-slate-400">
                         <th className="py-2.5 pr-3">Date &amp; Time</th>
-                        <th className="py-2.5 px-3">Document</th>
+                        <th className="py-2.5 px-3">Access Code</th>
                         <th className="py-2.5 px-3">Details</th>
                         <th className="py-2.5 px-3 text-right">Pages</th>
                         <th className="py-2.5 px-3 text-right">Amount</th>
@@ -725,17 +721,9 @@ export function PrintoutsDashboard() {
                             {formatDateTime(r.createdAt)}
                           </td>
                           <td className="py-3 px-3">
-                            <div className="flex items-center gap-2">
-                              <FileText className="h-4 w-4 shrink-0 text-slate-400" />
-                              <div className="min-w-0">
-                                <p className="max-w-[220px] truncate font-semibold text-slate-800" title={r.fileName}>
-                                  {r.fileName}
-                                </p>
-                                {r.accessCode && (
-                                  <p className="text-[11px] font-mono text-slate-400">Code: {r.accessCode}</p>
-                                )}
-                              </div>
-                            </div>
+                            <span className="font-mono text-xs font-semibold text-slate-700">
+                              {r.accessCode ? `Code: ${r.accessCode}` : "—"}
+                            </span>
                           </td>
                           <td className="whitespace-nowrap py-3 px-3 text-xs text-slate-600">
                             <span className="rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700">

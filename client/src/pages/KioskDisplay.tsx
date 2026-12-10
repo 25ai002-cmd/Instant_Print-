@@ -180,7 +180,7 @@ function HomeView({ qrImageDataUrl, mobileUrl }: { qrImageDataUrl: string; mobil
   return (
     <KioskCard className="text-center">
       <h1 className="mt-4 font-display text-4xl md:text-5xl font-extrabold text-ink leading-tight">
-        Welcome to PrintATM
+        Welcome to Instant Print
       </h1>
       <p className="mt-3 text-lg text-muted">Scan the QR code on your phone to upload your document.</p>
 

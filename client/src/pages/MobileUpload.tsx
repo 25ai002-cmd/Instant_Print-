@@ -112,7 +112,7 @@ export function MobileUpload() {
         </p>
 
         <div className="mt-6 p-4 rounded-control bg-primary/5 border border-primary/20 text-xs font-semibold text-slate-700 leading-normal">
-          📲 Please scan the new QR code displayed live on the PrintATM kiosk monitor screen to start a fresh upload.
+          📲 Please scan the new QR code displayed live on the Instant Print kiosk monitor screen to start a fresh upload.
         </div>
 
         <button

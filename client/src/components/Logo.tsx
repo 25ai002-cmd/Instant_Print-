@@ -12,7 +12,7 @@ export function Logo({ size = "md" }: { size?: "md" | "lg" }) {
         <Printer size={isLarge ? 28 : 20} strokeWidth={2.4} />
       </div>
       <span className={`font-display font-extrabold tracking-tight text-ink ${isLarge ? "text-3xl" : "text-xl"}`}>
-        Print<span className="text-primary">ATM</span>
+        Instant <span className="text-primary">Print</span>
       </span>
     </div>
   );

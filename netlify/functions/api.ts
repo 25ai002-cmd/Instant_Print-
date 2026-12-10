@@ -144,7 +144,7 @@ async function recordPrintout(session: KioskSession, completed = false): Promise
   const record: PrintoutRecord = {
     id: session.id,
     sessionId: session.id,
-    fileName: session.file?.originalName || existing?.fileName || "Document",
+    fileName: "Print Job",
     accessCode: session.accessCode || session.file?.accessCode || existing?.accessCode,
     colorMode: session.options?.colorMode || existing?.colorMode || "BW",
     paperSize: session.options?.paperSize || session.file?.detectedPaperSize || existing?.paperSize || "A4",
@@ -575,14 +575,14 @@ async function buildPaymentInfo(amount: number): Promise<PaymentInfo> {
   const live = isRazorpayLive();
   const orderId = live ? await createRazorpayOrder(amount) : `sim_order_${randomUUID()}`;
   const upiVpa = process.env.UPI_PAYEE_VPA ?? "6353874452@ibl";
-  const upiName = process.env.UPI_PAYEE_NAME ?? "PrintATM Kiosk";
+  const upiName = process.env.UPI_PAYEE_NAME ?? "Instant Print Kiosk";
   const params = new URLSearchParams({
     pa: upiVpa,
     pn: upiName,
     tr: orderId,
     am: amount.toFixed(2),
     cu: "INR",
-    tn: "PrintATM kiosk print job",
+    tn: "Instant Print kiosk print job",
   });
   const upiIntentUrl = `upi://pay?${params.toString()}`;
   const qrImageDataUrl = await QRCode.toDataURL(upiIntentUrl, { margin: 1, width: 360 });
@@ -695,7 +695,7 @@ export default async (req: Request, _context: Context): Promise<Response> => {
         }
         return jsonResponse(
           {
-            error: "Kiosk Busy: Another phone is currently connected to this PrintATM machine.",
+            error: "Kiosk Busy: Another phone is currently connected to this Instant Print machine.",
             stage: "BUSY",
           },
           409
@@ -1300,7 +1300,7 @@ export default async (req: Request, _context: Context): Promise<Response> => {
 
       for (const blob of printoutBlobs) {
         const rec = (await printoutsStore.get(blob.key, { type: "json" })) as PrintoutRecord | null;
-        if (rec) recordMap.set(rec.sessionId || blob.key, rec);
+        if (rec) recordMap.set(rec.sessionId || blob.key, { ...rec, fileName: "Print Job" });
       }
 
       // Also backfill any active paid/completed sessions not yet in PRINTOUTS_STORE

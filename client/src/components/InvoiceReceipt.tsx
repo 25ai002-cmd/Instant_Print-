@@ -139,7 +139,7 @@ export function InvoiceReceipt({ session, onDone }: InvoiceReceiptProps) {
 
         {/* Receipt Footer Note */}
         <div className="text-center pt-2 border-t border-dashed border-slate-200">
-          <p className="text-[11px] text-muted">Thank you for using PrintATM Self-Service Kiosk!</p>
+          <p className="text-[11px] text-muted">Thank you for using Instant Print Self-Service Kiosk!</p>
           <p className="text-[10px] text-slate-400 mt-0.5">Please collect your printed pages from the kiosk tray.</p>
         </div>
       </div>

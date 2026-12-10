@@ -12,7 +12,7 @@ export function NotFound() {
       </div>
       <h1 className="font-display text-2xl font-extrabold text-ink">Page not found</h1>
       <p className="mt-2 text-muted">
-        This link may have expired. Please scan the QR code on the PrintATM kiosk to start again.
+        This link may have expired. Please scan the QR code on the Instant Print kiosk to start again.
       </p>
     </div>
   );

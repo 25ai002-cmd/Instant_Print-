@@ -214,7 +214,7 @@ export function apiErrorMessage(err: unknown, fallback = "Something went wrong. 
     const message = err.response?.data?.error?.message;
     if (typeof message === "string") return message;
     if (err.code === "ECONNABORTED" || err.message === "Network Error") {
-      return "Lost connection to PrintATM. Please check your internet and try again.";
+      return "Lost connection to Instant Print. Please check your internet and try again.";
     }
   }
   return fallback;
