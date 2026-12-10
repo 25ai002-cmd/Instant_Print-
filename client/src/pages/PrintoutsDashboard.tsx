@@ -185,7 +185,6 @@ export function PrintoutsDashboard() {
     if (!data) return;
     const headers = [
       "Date & Time",
-      "Access Code",
       "Color Mode",
       "Paper Size",
       "Sides",
@@ -205,7 +204,6 @@ export function PrintoutsDashboard() {
     const rows = filteredRecords.map((r) =>
       [
         formatDateTime(r.createdAt),
-        r.accessCode || "",
         r.colorMode,
         r.paperSize,
         r.sides,
@@ -707,7 +705,6 @@ export function PrintoutsDashboard() {
                     <thead>
                       <tr className="border-b border-slate-100 text-xs font-semibold uppercase tracking-wider text-slate-400">
                         <th className="py-2.5 pr-3">Date &amp; Time</th>
-                        <th className="py-2.5 px-3">Access Code</th>
                         <th className="py-2.5 px-3">Details</th>
                         <th className="py-2.5 px-3 text-right">Pages</th>
                         <th className="py-2.5 px-3 text-right">Amount</th>
@@ -719,11 +716,6 @@ export function PrintoutsDashboard() {
                         <tr key={r.id} className="hover:bg-slate-50/70">
                           <td className="whitespace-nowrap py-3 pr-3 text-xs text-slate-600">
                             {formatDateTime(r.createdAt)}
-                          </td>
-                          <td className="py-3 px-3">
-                            <span className="font-mono text-xs font-semibold text-slate-700">
-                              {r.accessCode ? `Code: ${r.accessCode}` : "—"}
-                            </span>
                           </td>
                           <td className="whitespace-nowrap py-3 px-3 text-xs text-slate-600">
                             <span className="rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700">
