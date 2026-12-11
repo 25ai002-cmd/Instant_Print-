@@ -198,7 +198,8 @@ export class UniversalPrinterDriver implements PrinterDriver {
           // Configure Windows OS Print Ticket DuplexingMode BEFORE spooling the job
           try {
             await execAsync(
-              `powershell -Command "Set-PrintConfiguration -PrinterName '${escapedPrinter}' -DuplexingMode ${duplexMode}"`
+              `powershell -Command "Set-PrintConfiguration -PrinterName '${escapedPrinter}' -DuplexingMode ${duplexMode}"`,
+              { timeout: 5000 }
             );
             console.log(`[UniversalPrinterDriver] ⚙️ Windows Printer DuplexingMode updated to: ${duplexMode}`);
           } catch (setErr: any) {
@@ -221,7 +222,12 @@ export class UniversalPrinterDriver implements PrinterDriver {
               }
 
               console.log(`[UniversalPrinterDriver] Spooling with options:`, printConfig);
-              await pdfToPrinter.print(fileToSpool, printConfig);
+              await Promise.race([
+                pdfToPrinter.print(fileToSpool, printConfig),
+                new Promise((_, reject) =>
+                  setTimeout(() => reject(new Error("pdf-to-printer timed out after 15s")), 15000)
+                ),
+              ]);
               spooled = true;
               console.log(`[UniversalPrinterDriver] 🖨️ Physical print job spooled via pdf-to-printer to "${printerName}"!`);
             } catch (pErr: any) {

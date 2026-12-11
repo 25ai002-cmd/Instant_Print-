@@ -99,6 +99,8 @@ function pollAndPrintRemoteJobs(remoteCloudUrl: string) {
               await downloadFile(job.fileUrl, tempFilePath);
 
               console.log(`[CloudPrinterBridge] File downloaded to "${tempFilePath}". Spooling to physical printer "${realBrotherPrinterDriver.detectedPrinterName}" (Range: ${job.customPageRange || "ALL"}, Sides: ${job.sides || "SINGLE"})...`);
+              processedJobs.add(job.sessionId);
+              syncJobStatusToCloud(remoteCloudUrl, job.sessionId);
               await realBrotherPrinterDriver.startJob(job.sessionId, job.totalPages, tempFilePath, {
                 copies: job.copies,
                 colorMode: job.colorMode as any,
@@ -107,8 +109,6 @@ function pollAndPrintRemoteJobs(remoteCloudUrl: string) {
                 customPageRange: job.customPageRange,
                 pagesPerSheet: job.pagesPerSheet,
               });
-              processedJobs.add(job.sessionId);
-              syncJobStatusToCloud(remoteCloudUrl, job.sessionId);
             } catch (jobErr: any) {
               console.error(`[CloudPrinterBridge] Job ${job.sessionId} error (will retry):`, jobErr?.message || jobErr);
             } finally {
@@ -192,19 +192,36 @@ function syncJobStatusToCloud(remoteCloudUrl: string, sessionId: string) {
   activeSyncTimers.set(sessionId, timer);
 }
 
-function postJsonRemote(targetUrl: string, payload: unknown) {
+function postJsonRemote(targetUrl: string, payload: unknown, retriesLeft = 1) {
   try {
     const u = new URL(targetUrl);
     const client = u.protocol === "https:" ? https : http;
     const data = JSON.stringify(payload);
-    const req = client.request(u, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Content-Length": Buffer.byteLength(data),
+    const req = client.request(
+      u,
+      {
+        method: "POST",
+        timeout: 8000,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(data),
+        },
       },
+      (res) => {
+        res.resume();
+        if (res.statusCode && res.statusCode >= 400 && retriesLeft > 0) {
+          setTimeout(() => postJsonRemote(targetUrl, payload, retriesLeft - 1), 500);
+        }
+      }
+    );
+    req.on("timeout", () => {
+      req.destroy();
     });
-    req.on("error", () => undefined);
+    req.on("error", () => {
+      if (retriesLeft > 0) {
+        setTimeout(() => postJsonRemote(targetUrl, payload, retriesLeft - 1), 500);
+      }
+    });
     req.write(data);
     req.end();
   } catch {

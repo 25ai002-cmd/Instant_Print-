@@ -931,6 +931,25 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       }
 
       if (session.stage === "PRINTING" && session.printJob) {
+        const startedAt = session.printJob.startedAt || session.updatedAt;
+        const elapsed = (Date.now() - startedAt) / 1000;
+        const totalEst = Math.max(10, session.printJob.estimatedSecondsRemaining || 12);
+
+        if (session.spooledToPhysical && elapsed >= totalEst + 10) {
+          const completedJob: PrintJobInfo = {
+            state: "COMPLETED",
+            progressPercent: 100,
+            estimatedSecondsRemaining: 0,
+          };
+          const updated = await saveSession({
+            ...session,
+            stage: "COMPLETED",
+            printJob: completedJob,
+          });
+          await recordPrintout(updated, true);
+          return jsonResponse({ stage: "COMPLETED", printJob: completedJob, paperEmpty: false, lowInk: false });
+        }
+
         if (session.spooledToPhysical && session.printJob.progressPercent !== undefined) {
           return jsonResponse({
             stage: "PRINTING",
@@ -939,9 +958,6 @@ export default async (req: Request, _context: Context): Promise<Response> => {
             lowInk: false,
           });
         }
-        const startedAt = session.printJob.startedAt || session.updatedAt;
-        const elapsed = (Date.now() - startedAt) / 1000;
-        const totalEst = Math.max(10, session.printJob.estimatedSecondsRemaining || 12);
         const progress = Math.min(90, Math.round(15 + (elapsed / totalEst) * 75));
         const remaining = Math.max(1, Math.ceil(totalEst - elapsed));
         return jsonResponse({
