@@ -5,6 +5,7 @@ import path from "path";
 import { realBrotherPrinterDriver } from "./realPrinterDriver";
 import { printerMonitor } from "./printerMonitor";
 import { UPLOAD_DIR } from "../middleware/upload";
+import { syncCloudPrintoutRecords } from "./database";
 
 const RENDER_CLOUD_URL =
   process.env.CLOUD_URL ||
@@ -62,6 +63,42 @@ export function startCloudPrinterBridge(remoteCloudUrl = RENDER_CLOUD_URL) {
   pushStatus();
   printerMonitor.on("statusChange", pushStatus);
   setInterval(pushStatus, 4000).unref();
+
+  // Sync cloud printout history into local SQLite database
+  void syncPrintoutsFromCloud(remoteCloudUrl);
+  setInterval(() => {
+    void syncPrintoutsFromCloud(remoteCloudUrl);
+  }, 30_000).unref();
+}
+
+export async function syncPrintoutsFromCloud(remoteCloudUrl = RENDER_CLOUD_URL): Promise<number> {
+  if (process.env.RENDER) return 0;
+  const endpoint = `${remoteCloudUrl.replace(/\/+$/, "")}/api/printouts`;
+  return new Promise((resolve) => {
+    const client = endpoint.startsWith("https") ? https : http;
+    const req = client.get(endpoint, { timeout: 3000 }, (res) => {
+      let raw = "";
+      res.on("data", (chunk) => (raw += chunk));
+      res.on("end", async () => {
+        try {
+          if (res.statusCode !== 200) return resolve(0);
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed?.records) && parsed.records.length > 0) {
+            const count = await syncCloudPrintoutRecords(parsed.records);
+            return resolve(count);
+          }
+          resolve(0);
+        } catch {
+          resolve(0);
+        }
+      });
+    });
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(0);
+    });
+    req.on("error", () => resolve(0));
+  });
 }
 
 function pollAndPrintRemoteJobs(remoteCloudUrl: string) {

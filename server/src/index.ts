@@ -112,6 +112,19 @@ initDatabase()
       // Start Cloud-to-Local Printer Bridge worker
       startCloudPrinterBridge();
     });
+
+    const shutdown = () => {
+      printerMonitor.stop();
+      wss.close();
+      server.close(() => {
+        process.exit(0);
+      });
+      setTimeout(() => process.exit(0), 1500).unref();
+    };
+
+    process.once("SIGINT", shutdown);
+    process.once("SIGTERM", shutdown);
+    process.once("SIGUSR2", shutdown);
   })
   .catch((err) => {
     console.error("Failed to initialize database:", err);

@@ -7,6 +7,7 @@ import {
 } from "../services/database";
 import { sessionManager } from "../services/sessionManager";
 import { asyncHandler } from "../middleware/errorHandler";
+import { syncPrintoutsFromCloud } from "../services/cloudPrinterBridge";
 
 const router = Router();
 
@@ -91,6 +92,7 @@ router.get(
     const tzParam = req.query.tzOffsetMinutes as string | undefined;
     const tzOffsetMinutes =
       tzParam !== undefined && tzParam !== "" && !Number.isNaN(Number(tzParam)) ? Number(tzParam) : -330;
+    await syncPrintoutsFromCloud().catch(() => 0);
     const records = await listPrintoutRecords();
     res.json(aggregatePrintouts(records, tzOffsetMinutes));
   })

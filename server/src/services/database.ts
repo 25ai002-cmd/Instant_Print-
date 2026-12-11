@@ -419,6 +419,57 @@ export async function upsertPrintoutRecord(
   await dbRun(sql, params);
 }
 
+export async function syncCloudPrintoutRecords(records: DbPrintoutRecord[]): Promise<number> {
+  let synced = 0;
+  for (const r of records) {
+    const id = r.id || r.sessionId;
+    if (!id || !r.sessionId) continue;
+
+    const sql = `
+      INSERT INTO printout_records (
+        id, session_id, file_name, access_code, color_mode, paper_size, sides, copies,
+        bw_pages, color_pages, total_pages, amount, currency, order_id, payment_status,
+        print_status, error_reason, created_at, updated_at, completed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        payment_status = excluded.payment_status,
+        print_status = CASE
+          WHEN printout_records.print_status = 'COMPLETED' THEN 'COMPLETED'
+          ELSE excluded.print_status
+        END,
+        error_reason = COALESCE(excluded.error_reason, printout_records.error_reason),
+        updated_at = MAX(COALESCE(printout_records.updated_at, 0), COALESCE(excluded.updated_at, 0)),
+        completed_at = COALESCE(printout_records.completed_at, excluded.completed_at)
+    `;
+
+    const now = Date.now();
+    await dbRun(sql, [
+      id,
+      r.sessionId,
+      "Print Job",
+      r.accessCode || null,
+      r.colorMode || "BW",
+      r.paperSize || "A4",
+      r.sides || "SINGLE",
+      Number(r.copies) || 1,
+      Number(r.bwPages) || 0,
+      Number(r.colorPages) || 0,
+      Number(r.totalPages) || 1,
+      Number(r.amount) || 0,
+      r.currency || "INR",
+      r.orderId || null,
+      r.paymentStatus || "PAID",
+      r.printStatus || "COMPLETED",
+      r.errorReason || null,
+      Number(r.createdAt) || now,
+      Number(r.updatedAt) || Number(r.createdAt) || now,
+      r.completedAt ? Number(r.completedAt) : null,
+    ]);
+    synced += 1;
+  }
+  return synced;
+}
+
 function mapPrintoutRow(r: any): DbPrintoutRecord {
   return {
     id: r.id,
