@@ -161,7 +161,13 @@ export function PrintOptionsPage() {
   const handleContinue = async () => {
     if (!sessionId || !price || isBlocked || insufficientTrayPaper) return;
     setSubmitting(true);
-    navigate(`/payment/${sessionId}`);
+    try {
+      await calculatePrice(sessionId, options);
+      navigate(`/payment/${sessionId}`);
+    } catch (err) {
+      setPriceError(apiErrorMessage(err, "Failed to save print options. Please try again."));
+      setSubmitting(false);
+    }
   };
 
   if (loadingSession) {
@@ -189,7 +195,7 @@ export function PrintOptionsPage() {
   const insufficientTrayPaper = trayPaperCount !== null && sheetsNeeded > trayPaperCount;
 
   return (
-    <div className="mobile-shell pb-36">
+    <div className="mobile-shell pb-56">
       {/* Top Header */}
       <div className="pt-2 pb-5 flex items-center justify-between border-b border-slate-100">
         <Logo />
@@ -323,23 +329,23 @@ export function PrintOptionsPage() {
 
         {/* Page Sides Selection directly on Right */}
         <OptionSection icon={<Layers size={18} />} title="Page Sides &amp; Layout">
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-2.5 items-stretch">
             <button
               type="button"
               onClick={() => {
                 setSides("SINGLE");
                 setPagesPerSheet(1);
               }}
-              className={`p-3 rounded-2xl border text-center transition-all flex flex-col items-center justify-center ${
+              className={`min-h-[76px] p-3 rounded-2xl border text-center transition-all flex flex-col items-center justify-center ${
                 sides === "SINGLE" && pagesPerSheet === 1
                   ? "bg-primary/5 border-primary ring-2 ring-primary/20 shadow-sm"
                   : "bg-white border-slate-200 hover:bg-slate-50"
               }`}
             >
-              <span className="font-display text-sm font-bold text-ink block">
+              <span className="font-display text-sm font-bold text-ink block leading-tight">
                 Single Sided
               </span>
-              <span className="text-[10px] text-muted block mt-0.5">
+              <span className="text-[11px] text-muted block mt-1 leading-tight">
                 1 Page / Sheet
               </span>
             </button>
@@ -350,17 +356,17 @@ export function PrintOptionsPage() {
                 setSides("DOUBLE");
                 setPagesPerSheet(1);
               }}
-              className={`p-3 rounded-2xl border text-center transition-all flex flex-col items-center justify-center relative ${
+              className={`min-h-[76px] p-3 rounded-2xl border text-center transition-all flex flex-col items-center justify-center relative ${
                 sides === "DOUBLE" && pagesPerSheet === 1
                   ? "bg-emerald-50/80 border-emerald-500 ring-2 ring-emerald-500/20 shadow-sm"
                   : "bg-white border-slate-200 hover:bg-slate-50"
               }`}
             >
-              <span className="font-display text-sm font-bold text-ink block">
+              <span className="font-display text-sm font-bold text-ink block leading-tight">
                 Double Sided
               </span>
-              <span className="text-[10px] font-extrabold text-emerald-600 block mt-0.5">
-                Front &amp; Back (2 Pgs/Sheet)
+              <span className="text-[11px] font-extrabold text-emerald-600 block mt-1 leading-tight">
+                Front &amp; Back
               </span>
             </button>
           </div>

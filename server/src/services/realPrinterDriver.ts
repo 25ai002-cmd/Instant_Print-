@@ -1,5 +1,8 @@
 import { exec } from "child_process";
 import fs from "fs";
+import { promisify } from "util";
+
+const execAsync = promisify(exec);
 import { PrintJobInfo, PrinterState } from "../types/session";
 import { PrinterDriver } from "./printerSimulator";
 import { convertToPdfIfNeeded } from "./officeConverter";
@@ -191,33 +194,29 @@ export class UniversalPrinterDriver implements PrinterDriver {
           const escapedPrinter = printerName.replace(/'/g, "''");
           const duplexMode = options?.sides === "DOUBLE" ? "TwoSidedLongEdge" : "OneSided";
 
-          // Dynamically configure Windows OS Print Ticket DuplexingMode for Brother/HP physical printer
-          exec(`powershell -Command "Set-PrintConfiguration -PrinterName '${escapedPrinter}' -DuplexingMode ${duplexMode}"`, (setErr) => {
-            if (setErr) {
-              console.warn(`[UniversalPrinterDriver] Set-PrintConfiguration notice: ${setErr.message}`);
-            } else {
-              console.log(`[UniversalPrinterDriver] ⚙️ Windows Printer DuplexingMode updated to: ${duplexMode}`);
-            }
-          });
+          // Configure Windows OS Print Ticket DuplexingMode BEFORE spooling the job
+          try {
+            await execAsync(
+              `powershell -Command "Set-PrintConfiguration -PrinterName '${escapedPrinter}' -DuplexingMode ${duplexMode}"`
+            );
+            console.log(`[UniversalPrinterDriver] ⚙️ Windows Printer DuplexingMode updated to: ${duplexMode}`);
+          } catch (setErr: any) {
+            console.warn(`[UniversalPrinterDriver] Set-PrintConfiguration notice: ${setErr?.message || setErr}`);
+          }
 
           let spooled = false;
           if (pdfToPrinter) {
             try {
-              const printConfig: any = { printer: printerName };
+              const printConfig: any = {
+                printer: printerName,
+                silent: true,
+                side: options?.sides === "DOUBLE" ? "duplexlong" : "simplex",
+              };
               if (options?.copies && options.copies > 1) {
                 printConfig.copies = options.copies;
               }
               if (options?.pageRangeMode === "CUSTOM" && options?.customPageRange) {
                 printConfig.pages = options.customPageRange;
-              }
-              if (options?.sides === "DOUBLE") {
-                printConfig.sides = "duplexlong";
-                printConfig.side = "duplex";
-                printConfig.duplex = "duplexlong";
-              } else {
-                printConfig.sides = "simplex";
-                printConfig.side = "simplex";
-                printConfig.duplex = "simplex";
               }
 
               console.log(`[UniversalPrinterDriver] Spooling with options:`, printConfig);
