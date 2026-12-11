@@ -1,7 +1,7 @@
 import { useNavigate } from "react-router-dom";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { CheckCircle2, Smartphone, QrCode, AlertTriangle } from "lucide-react";
+import { CheckCircle2, Smartphone, QrCode, AlertTriangle, ShieldCheck } from "lucide-react";
 import { Logo } from "../components/Logo";
 import { KioskCard } from "../components/KioskCard";
 import { StatusRing } from "../components/StatusRing";
@@ -402,6 +402,11 @@ function CompleteView({
           <span>Total Paid Amount:</span>
           <span className="text-emerald-700">₹{total.toFixed(2)}</span>
         </div>
+      </div>
+
+      <div className="mt-4 flex items-center justify-center gap-2 rounded-control bg-emerald-50 border border-emerald-200 px-4 py-2.5 text-xs font-semibold text-emerald-800">
+        <ShieldCheck size={16} className="shrink-0 text-emerald-600" />
+        <span>Your data is secured and permanently deleted from our database after printing your document.</span>
       </div>
 
       <div className="mt-6 flex flex-col items-center gap-3">

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { motion } from "framer-motion";
-import { CheckCircle2, Loader2 } from "lucide-react";
+import { CheckCircle2, Loader2, ShieldCheck } from "lucide-react";
 import { Logo } from "../components/Logo";
 import { InvoiceReceipt } from "../components/InvoiceReceipt";
 import { getSession } from "../services/api";
@@ -65,6 +65,11 @@ export function PrintComplete() {
           </button>
         </div>
       )}
+
+      <div className="mt-5 flex items-center justify-center gap-2 rounded-control bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-semibold text-emerald-800 text-left">
+        <ShieldCheck size={18} className="shrink-0 text-emerald-600" />
+        <span>Your data is secured and permanently deleted from our database after printing your document.</span>
+      </div>
     </div>
   );
 }
