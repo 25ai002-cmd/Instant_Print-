@@ -20,7 +20,15 @@ export function PrintingScreen() {
     const t = setInterval(async () => {
       try {
         const status = await getPrintStatus(sessionId);
-        if (status.printJob) setJob(status.printJob);
+        if (status.printJob) {
+          setJob((prev) => {
+            if (!prev) return status.printJob!;
+            if (status.stage === "PRINTING" && status.printJob!.progressPercent < prev.progressPercent) {
+              return { ...status.printJob!, progressPercent: prev.progressPercent };
+            }
+            return status.printJob!;
+          });
+        }
         if (status.stage === "COMPLETED") {
           navigate(`/complete/${sessionId}`);
         }

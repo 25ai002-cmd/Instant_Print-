@@ -62,7 +62,18 @@ export function KioskDisplay() {
       if (!id || resettingRef.current) return;
       try {
         const data = await getSession(id);
-        setSession(data);
+        setSession((prev) => {
+          if (!prev || prev.id !== data.id) return data;
+          if (prev.stage === "PRINTING" && data.stage === "PRINTING") {
+            const prevPct = prev.printJob?.progressPercent ?? 0;
+            const nextPct = data.printJob?.progressPercent ?? 0;
+            return {
+              ...data,
+              printJob: nextPct >= prevPct ? data.printJob : prev.printJob,
+            };
+          }
+          return data;
+        });
       } catch {
         if (!resettingRef.current) {
           resettingRef.current = true;
@@ -82,7 +93,19 @@ export function KioskDisplay() {
     const timer = setInterval(async () => {
       try {
         const status = await getPrintStatus(id);
-        setSession((prev) => (prev ? { ...prev, stage: status.stage as any, printJob: status.printJob } : prev));
+        setSession((prev) => {
+          if (!prev || prev.id !== id) return prev;
+          const prevPct = prev.printJob?.progressPercent ?? 0;
+          const nextPct = status.printJob?.progressPercent ?? 0;
+          const nextPrintJob =
+            status.stage === "PRINTING" &&
+            prev.stage === "PRINTING" &&
+            status.printJob &&
+            nextPct < prevPct
+              ? { ...status.printJob, progressPercent: prevPct }
+              : status.printJob;
+          return { ...prev, stage: status.stage as any, printJob: nextPrintJob };
+        });
       } catch {
         // ignore transient errors
       }

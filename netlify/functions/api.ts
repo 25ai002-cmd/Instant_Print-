@@ -1003,7 +1003,21 @@ export default async (req: Request, _context: Context): Promise<Response> => {
         const session = await getSession(sessionId);
         if (session) {
           const isCompleted = printJob?.state === "COMPLETED" && !paperEmpty;
-          const nextPrintJob: PrintJobInfo = printJob
+          const currentElapsedProgress = session.printJob?.startedAt
+            ? Math.min(
+                90,
+                Math.round(
+                  15 +
+                    ((Date.now() - session.printJob.startedAt) /
+                      1000 /
+                      Math.max(10, session.printJob.estimatedSecondsRemaining || 12)) *
+                      75
+                )
+              )
+            : session.printJob?.progressPercent ?? 0;
+          const baseFloor = Math.max(session.printJob?.progressPercent ?? 0, currentElapsedProgress);
+
+          const rawPrintJob: PrintJobInfo = printJob
             ? paperEmpty && printJob.state !== "COMPLETED"
               ? {
                   ...printJob,
@@ -1016,6 +1030,11 @@ export default async (req: Request, _context: Context): Promise<Response> => {
                 progressPercent: 40,
                 estimatedSecondsRemaining: 8,
               };
+
+          const nextPrintJob: PrintJobInfo =
+            !isCompleted && !paperEmpty && rawPrintJob.progressPercent < baseFloor
+              ? { ...rawPrintJob, progressPercent: baseFloor }
+              : rawPrintJob;
 
           let trayDeducted = Boolean(session.trayDeducted);
           if (!trayDeducted && !paperEmpty) {
