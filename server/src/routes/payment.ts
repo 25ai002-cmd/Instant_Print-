@@ -101,6 +101,9 @@ router.post(
       throw err;
     }
     devSimulatePaymentResult(session.payment.orderId, result);
+    const payment = { ...session.payment, status: result };
+    const stage = result === "FAILED" ? "PAYMENT_FAILED" : "AWAITING_PAYMENT";
+    sessionManager.update(session.id, { payment, stage });
     res.status(204).send();
   })
 );

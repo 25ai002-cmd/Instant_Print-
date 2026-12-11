@@ -91,8 +91,9 @@ export class UniversalPrinterDriver implements PrinterDriver {
     }
     this.cancelJob(sessionId);
 
-    // Poll hardware right before spooling
-    const snap = await printerMonitor.pollNow();
+    // Reuse fresh hardware snapshot if routes/print.ts just polled, otherwise poll now
+    const latest = printerMonitor.getLatestSnapshot();
+    const snap = Date.now() - latest.lastCheckedAt < 1000 ? latest : await printerMonitor.pollNow();
     const printerName = snap.printerName || this.detectedPrinterName || "Brother DCP-L2530DW series";
     const startedAt = Date.now();
     const isDoubleSided = options?.sides === "DOUBLE";

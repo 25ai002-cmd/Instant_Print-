@@ -62,6 +62,28 @@ export function PaymentScreen() {
     return () => clearInterval(t);
   }, [payment, phase]);
 
+  const triggerPrint = useCallback(
+    async (id: string) => {
+      if (startingPrintRef.current) return;
+      startingPrintRef.current = true;
+      setPhase("SUCCESS");
+      try {
+        await startPrint(id);
+        navigate(`/printing/${id}`);
+      } catch (printErr) {
+        if (axios.isAxiosError(printErr) && printErr.response?.status === 503) {
+          setPhase("PAID_WAITING");
+          startingPrintRef.current = false;
+        } else {
+          startingPrintRef.current = false;
+          setError(apiErrorMessage(printErr, "Could not start print job. Your payment is saved."));
+          setPhase("ERROR");
+        }
+      }
+    },
+    [navigate]
+  );
+
   // Poll for payment result
   useEffect(() => {
     if (!sessionId || phase !== "WAITING") return;
@@ -70,20 +92,7 @@ export function PaymentScreen() {
         const session = await verifyPayment(sessionId);
         const status = session.payment?.status;
         if (status === "PAID" && !startingPrintRef.current) {
-          startingPrintRef.current = true;
-          setPhase("SUCCESS");
-          try {
-            await startPrint(sessionId);
-            navigate(`/printing/${sessionId}`);
-          } catch (printErr) {
-            if (axios.isAxiosError(printErr) && printErr.response?.status === 503) {
-              setPhase("PAID_WAITING");
-              startingPrintRef.current = false;
-            } else {
-              setError(apiErrorMessage(printErr, "Could not start print job. Your payment is saved."));
-              setPhase("ERROR");
-            }
-          }
+          await triggerPrint(sessionId);
         } else if (status === "FAILED" || status === "TIMED_OUT") {
           setPhase("FAILED");
         }
@@ -92,20 +101,13 @@ export function PaymentScreen() {
       }
     }, 1500);
     return () => clearInterval(t);
-  }, [sessionId, phase, navigate]);
+  }, [sessionId, phase, triggerPrint]);
 
   // Auto-resume paid-but-unspooled order once printer recovers to READY
   useEffect(() => {
     if (phase !== "PAID_WAITING" || !sessionId || !printer.canAcceptPrintJobs || startingPrintRef.current) return;
-    startingPrintRef.current = true;
-    setPhase("SUCCESS");
-    startPrint(sessionId)
-      .then(() => navigate(`/printing/${sessionId}`))
-      .catch(() => {
-        startingPrintRef.current = false;
-        setPhase("PAID_WAITING");
-      });
-  }, [phase, sessionId, printer.canAcceptPrintJobs, navigate]);
+    void triggerPrint(sessionId);
+  }, [phase, sessionId, printer.canAcceptPrintJobs, triggerPrint]);
 
   const handleCancel = async () => {
     if (sessionId) await deleteSession(sessionId).catch(() => undefined);
@@ -113,11 +115,20 @@ export function PaymentScreen() {
   };
 
   const handleSimulate = async (result: "PAID" | "FAILED") => {
-    if (!sessionId) return;
+    if (!sessionId || startingPrintRef.current) return;
     try {
-      await devSimulatePayment(sessionId, result);
-    } catch {
-      // ignore
+      if (result === "PAID") {
+        setPhase("SUCCESS");
+        await devSimulatePayment(sessionId, "PAID");
+        await triggerPrint(sessionId);
+      } else {
+        await devSimulatePayment(sessionId, "FAILED");
+        setPhase("FAILED");
+      }
+    } catch (err) {
+      startingPrintRef.current = false;
+      setError(apiErrorMessage(err, "Could not approve test payment."));
+      setPhase("ERROR");
     }
   };
 
